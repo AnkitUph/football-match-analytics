@@ -55,7 +55,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 RUN pip uninstall -y opencv-python opencv-python-headless || true
 
-RUN pip install --no-cache-dir opencv-python-headless
+RUN pip install --no-cache-dir "numpy>=1.26,<2" "opencv-python-headless>=4.10,<4.12"
 
 COPY . .
 
