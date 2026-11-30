@@ -48,6 +48,10 @@
         <p class="hint" id="hint-text">Analyzing match footage with computer vision — detecting players, ball, and tactical events. This page updates automatically.</p>
 
         <div class="actions" id="actions" style="display:none;">
+            <form method="post" action="{% url 'matches:retry_processing' match.public_id %}" style="display:inline;">
+                {% csrf_token %}
+                <button type="submit" style="cursor:pointer; margin-right:10px; padding:10px 18px; border-radius:8px; border:1px solid rgba(245,158,11,0.4); background:rgba(245,158,11,0.15); color:#fbbf24; font-weight:600;">↻ Retry Processing</button>
+            </form>
             <a href="{% url 'matches:upload' %}">↑ Upload Another Match</a>
         </div>
     </div>

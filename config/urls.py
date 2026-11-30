@@ -10,8 +10,6 @@ urlpatterns = [
     path("matches/", include("apps.matches.urls")),
     path("players/", include("apps.players.urls")),
     path("teams/", include("apps.teams.urls")),
-    #path("analytics/", include("apps.analytics.urls")),
-    #path("reports/", include("apps.reports.urls")),
 ]
 
 if settings.DEBUG:

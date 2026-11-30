@@ -414,5 +414,85 @@ class MatchExportEndpointsTests(TestCase):
         png_multi = render_heatmap_png(positions, attack_direction="left")
         self.assertIsNotNone(png_multi)
 
+    def test_calibrated_match_does_not_fabricate_untracked_or_uncomputed_player_stats(self):
+        import random
+        from apps.matches.models import MatchLineup
+        from apps.matches.views import _dummy_player_rows
+
+        lineup_qs = [
+            MatchLineup.objects.create(
+                match=self.match,
+                team=self.home_team,
+                side=MatchLineup.Side.HOME,
+                player_name="Untracked Forward",
+                jersey_number=9,
+                position="FWD",
+                is_starting=False,
+            )
+        ]
+        rows = _dummy_player_rows(
+            random.Random(12345),
+            lineup_qs,
+            self.home_team,
+            real_stats_by_jersey={},
+            real_goals_by_lineup_id=None,
+            real_assists_by_lineup_id=None,
+            video_dur_mins=20.0,
+            using_real_stats=True,
+        )
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["distance_km"], 0.0)
+        self.assertEqual(row["goals"], 0)
+        self.assertEqual(row["assists"], 0)
+        self.assertEqual(row["fouls_committed"], 0)
+        self.assertEqual(row["fouls_suffered"], 0)
+        self.assertEqual(row["yellow_cards"], 0)
+        self.assertEqual(row["offsides"], 0)
+        self.assertEqual(row["minutes_played"], 0)
+
+    def test_match_ownership_enforced_across_read_export_and_manage_endpoints(self):
+        other_user = User.objects.create_user(
+            username="intruder",
+            email="intruder@example.com",
+            password="StrongPass!9876",
+            is_active=True,
+        )
+        self.client.force_login(other_user)
+        pid = self.match.public_id
+
+        self.assertEqual(self.client.get(f"/matches/{pid}/results/").status_code, 404)
+        self.assertEqual(self.client.get(f"/matches/{pid}/status/").status_code, 404)
+        self.assertEqual(self.client.get(f"/matches/{pid}/export/json/").status_code, 404)
+        self.assertEqual(self.client.post(f"/matches/{pid}/delete/").status_code, 404)
+        self.assertEqual(self.client.post(f"/matches/{pid}/retry/").status_code, 404)
+        self.assertTrue(Match.objects.filter(pk=self.match.pk).exists())
+
+    def test_retry_failed_match_and_delete_owned_match(self):
+        from unittest.mock import patch
+
+        self.match.status = Match.MatchStatus.FAILED
+        self.match.processing_progress = 40
+        self.match.save()
+        MatchVideo.objects.create(
+            match=self.match,
+            original_video=SimpleUploadedFile("retry.mp4", b"fake-video", content_type="video/mp4"),
+        )
+
+        with patch("apps.matches.tasks.process_match.delay") as mock_delay:
+            resp = self.client.post(f"/matches/{self.match.public_id}/retry/")
+            self.assertEqual(resp.status_code, 302)
+            mock_delay.assert_called_once_with(self.match.id)
+
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.status, Match.MatchStatus.PENDING)
+        self.assertEqual(self.match.processing_progress, 0)
+
+        resp_del = self.client.post(f"/matches/{self.match.public_id}/delete/")
+        self.assertEqual(resp_del.status_code, 302)
+        self.assertFalse(Match.objects.filter(pk=self.match.pk).exists())
+
+
+
 
 

@@ -6,6 +6,7 @@ you're debugging "why did identity X swap after that cut", you want one
 place to check thresholds, not five.
 """
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -18,6 +19,44 @@ MODELS_DIR = AI_ENGINE_ROOT / "models"
 
 # Your trained detection weights (best.pt from the Kaggle notebook).
 DETECTION_MODEL_PATH = MODELS_DIR / "best.pt"
+OPENVINO_MODEL_DIR = MODELS_DIR / "best_openvino_model"
+
+
+def _resolve_default_detection_model() -> Path:
+    """Resolve detection model path from env or available local artifacts."""
+    env_model = os.environ.get("AI_ENGINE_DETECTION_MODEL", "").strip()
+    if env_model:
+        return Path(env_model)
+    if OPENVINO_MODEL_DIR.exists():
+        return OPENVINO_MODEL_DIR
+    return DETECTION_MODEL_PATH
+
+
+def _resolve_default_device() -> str:
+    """Resolve inference device from env, probing OpenVINO GPU with CPU fallback."""
+    env_device = os.environ.get("AI_ENGINE_DEVICE", "").strip()
+    if env_device:
+        return env_device
+
+    model_path = _resolve_default_detection_model()
+    is_openvino = model_path.is_dir() or model_path.suffix.lower() == ".xml"
+    if is_openvino:
+        try:
+            import openvino as ov
+            devices = ov.Core().available_devices
+            if any(d.upper().startswith("GPU") for d in devices):
+                return "intel:gpu"
+        except Exception:
+            pass
+        return "intel:cpu"
+
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "cuda:0"
+    except Exception:
+        pass
+    return "cpu"
 
 # Class index -> label, matches your Kaggle training run.
 CLASS_NAMES = {
@@ -34,13 +73,13 @@ CLASS_NAMES = {
 
 @dataclass
 class DetectionConfig:
-    model_path: Path = MODELS_DIR / "best_openvino_model"
+    model_path: Path = field(default_factory=_resolve_default_detection_model)
     imgsz: int = 640
     conf_thresh: float = 0.12
     # Ball-specific override, matching broadcast detection sensitivity
     ball_conf_thresh: float = 0.12
     iou_thresh: float = 0.45
-    device: str = "intel:gpu"  # OpenVINO device string — "intel:gpu", "intel:cpu", "intel:npu"
+    device: str = field(default_factory=_resolve_default_device)  # e.g. "intel:gpu", "intel:cpu", "cpu", "cuda:0"
     target_fps: int = 25       # full native 25fps tracking for maximum tracking precision
 
 

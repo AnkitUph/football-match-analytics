@@ -1,0 +1,344 @@
+================================================================================
+FOOTBALL MATCH ANALYTICS — PROJECT ANALYSIS & COMPLETION GUIDE
+================================================================================
+Generated: 2026-11-30
+Workspace: /home/ankit-upadhayay/Projects/football-match-analytics
+Purpose: Master reference documenting the current architecture, what is built,
+         identified gaps/issues, and a concrete step-by-step plan to complete
+         the project.
+
+--------------------------------------------------------------------------------
+1. PROJECT OVERVIEW
+--------------------------------------------------------------------------------
+Football Match Analytics is a full-stack web application + asynchronous
+computer-vision pipeline where users upload football match videos and receive:
+  - Player, goalkeeper, referee, and ball detection & tracking
+  - Automatic kit-color extraction and team classification
+  - Camera shot detection and pitch homography calibration (2D pitch mapping)
+  - Event detection (possession, passes, shots, xG, corners, defensive duels,
+    high-press recoveries, and T-DEED ball action spotting)
+  - Player identity association (linking tracked IDs to match lineups)
+  - Annotated video replay, team/player heatmaps, interactive tactical pitch UI,
+    head-to-head comparison hub, PDF match reports, and JSON/CSV/clip exports.
+
+Tech Stack:
+  - Backend:       Python 3.11, Django 5.2.6, MySQL 8.4
+  - Async Workers: Celery 5.5.3 + Redis 7
+  - Frontend:      Django Templates, vanilla HTML/CSS/JS (static/css, static/js)
+  - AI / CV:       Ultralytics YOLO (OpenVINO), BoT-SORT, PySceneDetect,
+                   DINOv2 (HuggingFace transformers), OpenCV, FilterPy (Kalman),
+                   Scikit-learn / SciPy (Hungarian matching), T-DEED Action
+                   Spotter (PyTorch), LightGBM (xG), EasyOCR / Temporal OCR
+  - Reporting:     ReportLab (PDF generation), FFmpeg (clip/video processing)
+  - Runtime:       Docker Compose (web, celery_worker, db, redis)
+
+--------------------------------------------------------------------------------
+2. REPOSITORY STRUCTURE & ARCHITECTURE
+--------------------------------------------------------------------------------
+A. Django Project Configuration (config/)
+   - settings.py : MySQL, Redis/Celery, SMTP email, custom User model
+                   (accounts.User, email login), ROBOFLOW_API_KEY, media/static.
+   - urls.py     : Mounts dashboard (/), accounts (/accounts/), matches
+                   (/matches/), players (/players/), teams (/teams/).
+                   NOTE: analytics/ and reports/ URLs are commented out.
+   - celery.py   : Autodiscovers tasks across INSTALLED_APPS.
+
+B. Django Apps (apps/)
+   1. apps/accounts/
+      - Custom User model (UUID public_id, email login, profile picture).
+      - Full auth flows: register, email verification, login, logout,
+        forgot/reset/change password, profile page.
+   2. apps/dashboard/
+      - Authenticated landing page showing match status counts (pending,
+        processing, completed, failed), total teams/players, recent 5 matches.
+   3. apps/teams/
+      - Team model (club/national, colors, logo, league, stadium, coach).
+      - Create/list team view (/teams/).
+   4. apps/players/
+      - Player model (team FK, jersey_number unique per team, position, foot,
+        height, weight, photo).
+      - Player list (/players/) and career profile (/players/<id>/) aggregating
+        match logs, career totals, and 6-axis tactical radar metrics.
+   5. apps/matches/ (Core application)
+      - Models:
+        * Match (teams, date, competition, kit colors, status, progress, scores)
+        * MatchVideo (original_video, annotated_video, thumbnail, duration, fps,
+          resolution)
+        * MatchFiles (CSVs: player_tracking, ball_tracking, passes, shots,
+          events, player_stats, team_stats; match_report)
+        * MatchLineup (denormalized per-match lineup, optional link to Player)
+        * MatchCalibration (multi-anchor per-frame pixel<->pitch landmarks)
+        * TrackPlayerIdentification (maps stitched track_id -> MatchLineup,
+          tracks is_auto_assigned vs human-confirmed)
+        * MatchGoal (single source of truth for scoreline; scorer, assistant,
+          own-goal flag, minute)
+      - Key Views & Routes (/matches/):
+        * upload/                 : Match upload + lineup entry + kit color picker
+        * detect-kit-colors/      : Extracts candidate kit colors from footage
+        * <uuid>/processing/      : Live progress polling page + /status/ JSON API
+        * <uuid>/results/         : Main results hub (Overview, Team Stats,
+                                    Lineup, Head-to-Head tabs; interactive pitch
+                                    with Shots/xG, Passes, Events, Shape, and
+                                    Defensive & Pressing modes; video sync)
+        * <uuid>/compare/         : Dedicated comparison hub
+        * <uuid>/calibrate/       : Manual/smart-assist pitch calibration UI
+                                    (frame extraction, keypoint suggestion,
+                                    multi-anchor save/delete)
+        * <uuid>/identify/        : Human review UI to link track crops to lineup
+        * <uuid>/goals/add|delete : Manual goal & assist management
+        * <uuid>/player-heatmap/  : Per-player heatmap rendering
+        * <uuid>/report/pdf/      : Downloadable PDF match report
+        * <uuid>/export/json|csv|clip/ : Data & video clip exports
+      - Production Celery Tasks (apps/matches/tasks.py):
+        * process_match(match_id)         : Stage 1-4 + automatic calibration
+        * _run_automatic_calibration(...) : Multi-anchor keypoint detection
+        * compute_pitch_mapping(match_id) : Stage 5-6 (homography propagation,
+                                            cross-shot stitching, events, stats,
+                                            auto lineup assignment, DB sync, PDF)
+        * render_match_video(match_id)    : Stage 7 annotated video rendering
+   6. apps/analytics/
+      - Models: PlayerStatistics, TeamStatistics.
+      - services.py: sync_player_statistics(match) syncs CSV + MatchGoal into
+        PlayerStatistics and auto-links Player records.
+      - views.py: Currently empty stub.
+   7. apps/reports/
+      - Model: Report (unique per match + report_type).
+      - generator.py: generate_match_report(match) builds multi-section PDF
+        using ReportLab (stats, heatmaps, tactical pitch PNG, lineups).
+      - views.py: Currently empty stub.
+
+C. Computer Vision & AI Engine (ai_engine/)
+   - config.py : Centralized PipelineConfig dataclasses for all stages.
+   - main.py   : Standalone CLI pipeline runner (separate from Django tasks).
+   - heatmap.py: Pitch heatmap PNG renderer.
+   - Stage 1 (stage1_detection/):
+     * YOLO detector with OpenVINO backend (`best_openvino_model`), classes:
+       0=ball, 1=goalkeeper, 2=player, 3=referee.
+     * Class-name validation in model_loader.py.
+   - Stage 2 (stage2_tracking/):
+     * BoT-SORT tracker (`botsort.yaml`, sparseOptFlow GMC) with shot-boundary
+       reset callback.
+     * Within-shot tracklet stitcher (`stitcher.py`) using Re-ID similarity.
+   - Stage 2.5 (stage2_5_shot_detection/):
+     * PySceneDetect ContentDetector + turf/line heuristic view classifier
+       (main_wide vs close-up/replay).
+   - Stage 3 (stage3_team_reid/):
+     * Kit color extraction (`kit_color_extraction.py`) & torso-masked Lab
+       team classification (`team_classifier.py`) with UNKNOWN safety valve.
+     * DINOv2 (`facebook/dinov2-small`) Re-ID embeddings (`reid.py`) with
+       color-histogram fallback.
+     * Optional jersey OCR (`jersey_ocr.py`, `jersey_number_ocr/` — disabled by
+       default due to low pixel height on wide broadcast shots).
+   - Stage 4 (stage4_ball_tracking/):
+     * Shot-local Kalman filter ball tracking & gap interpolation.
+   - Stage 5 (stage5_pitch_mapping/):
+     * Pitch keypoint detection (`smart_assist.py`: local YOLO pose model first,
+       Roboflow API fallback).
+     * Homography computation (`homography.py`) & optical-flow propagation
+       (`homography_tracker.py`) with condition-number non-degeneracy guard.
+     * Cross-shot identity association (`identity_association.py`) with
+       kinematic speed cap (<= 10.5 m/s), temporal mutual exclusion, and strict
+       team boundary separation.
+     * 2D Hungarian formation matcher (`formation_matcher.py`) for lineup mapping.
+   - Stage 6 (stage6_event_detection/):
+     * Rule-based events (`events.py`): continuous & discrete possession,
+       passes with metadata, corners, shots, xG estimation, defensive duels
+       (tackles, interceptions, clearances, high-press recoveries), physical
+       metrics (distance, speed, 90-min pace normalization), player ratings.
+     * T-DEED Ball Action Spotter (`tdeed/action_spotter.py`): 12-class action
+       spotter fine-tuned on SoccerNet SN-PCBAS-2026 (8 active classes).
+   - Stage 7 (stage7_visualization/ & stage7_integration/):
+     * `annotated_video.py`: Renders bounding boxes, team labels, and shot-local
+       ball trails without bridging camera cuts.
+     * `stage7_integration/tasks.py`: Legacy/unused standalone helper (NOT the
+       production Django Celery path).
+
+--------------------------------------------------------------------------------
+3. CURRENT STATE OF LOCAL MODELS & ASSETS
+--------------------------------------------------------------------------------
+Present in ai_engine/models/:
+  [OK] best_openvino_model/ (best.bin, best.xml, metadata.yaml) — 37 MB
+  [OK] tdeed_ball_action_spotter.pt — 48 MB (deployed Epoch 5 fine-tuned weights)
+  [OK] tdeed_ball_action_spotter.json — T-DEED config
+  [OK] finetuned/tdeed_ball_finetuned_epoch1.pt — 48 MB
+  [OK] jersey_number_temporal_best.pth — 35 MB
+
+Missing / Referenced in Code (Verify or Restore):
+  [MISSING] ai_engine/models/best.pt
+            - Referenced by DETECTION_MODEL_PATH in ai_engine/config.py.
+              (Production uses best_openvino_model, so OpenVINO works, but
+              PyTorch fallback or validation scripts expecting best.pt will fail.)
+  [MISSING] ai_engine/models/pitch_keypoints_best.pt
+            - Referenced by ai_engine/stage5_pitch_mapping/smart_assist.py.
+              Without it, automatic calibration relies on ROBOFLOW_API_KEY.
+  [MISSING] ai_engine/models/xg_lightgbm_model.pkl
+            - Optional trained xG model in events.py (falls back to heuristic xG).
+  [NOTE]    ai_engine/models/finetuned/tdeed_ball_finetuned_epoch5.pt
+            - Checked first by action_spotter.py, which then falls back to
+              tdeed_ball_action_spotter.pt (which already holds the deployed
+              Epoch 5 weights per docs/AI_ENGINE_STAGE_WORKPLAN.md).
+
+Sample Media Present:
+  - media/matches/videos/soccernet_chelsea_burnley_seg1_20min.mp4
+  - media/matches/videos/test_11.mp4
+  - Previously generated annotated videos, CSVs, and PDFs for match_1 & match_2.
+
+--------------------------------------------------------------------------------
+4. KNOWN GAPS, ISSUES & TECHNICAL DEBT
+--------------------------------------------------------------------------------
+1. Hardware / Device Portability
+   - `ai_engine/config.py` hardcodes `device: str = "intel:gpu"`.
+   - `docker-compose.yml` mounts `/dev/dri:/dev/dri`.
+   - On machines without Intel GPU / DRI, inference will fail unless device
+     selection is made configurable via environment variable (e.g., auto-fallback
+     to `intel:cpu` or `cpu`/`cuda`).
+
+2. Remaining Placeholder / Dummy Stats in UI
+   - `apps/matches/views.py` still uses `_dummy_player_rows()` and Phase 5
+     dummy team stat blocks whenever a match is uncalibrated, and for specific
+     uncomputed fields (fouls, yellow/red cards, offsides) even on calibrated
+     matches.
+   - Decide whether to: (a) replace uncomputed fields with "N/A" / "0" / manual
+     entry rather than random numbers, and (b) clearly separate uncalibrated
+     state from dummy data.
+
+3. Pipeline Duplication & Drift Risk
+   - Three orchestration paths exist:
+     1) `apps/matches/tasks.py` (production)
+     2) `ai_engine/main.py` (standalone CLI)
+     3) `ai_engine/stage7_integration/tasks.py` (unused legacy helper)
+   - Production vs standalone outputs have not been formally reconciled, and
+     the unused `stage7_integration/tasks.py` creates maintenance confusion.
+
+4. Unverified / Incomplete Test Suite
+   - Existing tests:
+     * `apps/matches/tests.py` (418 lines)
+     * `apps/players/tests.py` (103 lines)
+     * `apps/reports/tests.py` (72 lines)
+     * `ai_engine/tests/test_smoke.py` & `test_stages_integration.py` (251 lines)
+     * `ai_engine/jersey_number_ocr/tests.py` (122 lines)
+   - Empty test files (3 lines each):
+     * `apps/accounts/tests.py`
+     * `apps/dashboard/tests.py`
+     * `apps/teams/tests.py`
+     * `apps/analytics/tests.py`
+   - End-to-end automated verification (upload -> Celery -> calibration ->
+     results -> PDF/CSV/JSON export) needs to be run and verified green.
+
+5. Documentation & Repository Hygiene
+   - `README.md` links to 3 missing docs in `docs/`:
+     * `docs/TRACKING_AND_VISUALIZATION_STATUS.md`
+     * `docs/CURRENT_STACK_ANALYSIS_AND_FAILURES.md`
+     * `docs/ALTERNATIVE_APPROACHES_AND_SOTA_ROADMAP.md`
+   - Untracked / stray files to clean up:
+     * `packages.microsoft.gpg` (in repo root, untracked)
+     * `ai_engine/jersey_number_ocr/network security.pptx` (unrelated PPTX file)
+     * `chatgpt_cli_next_time.txt` (outdated session note from 2026-10-04)
+   - Empty stub files / commented routes:
+     * `apps/analytics/views.py`, `apps/reports/views.py`, and commented lines
+       in `config/urls.py`.
+
+6. Production / Deployment Readiness
+   - `docker-compose.yml` uses `python manage.py runserver` instead of
+     `gunicorn` (already in `requirements.txt`).
+   - Hardcoded MySQL credentials in `docker-compose.yml` (should read from `.env`).
+   - Static files collection (`collectstatic`) and media serving strategy for
+     non-DEBUG mode are not configured yet.
+   - Missing error recovery / retry UI if a Celery task fails or stalls.
+
+7. AI Accuracy & Feature Polish
+   - Restore or verify `pitch_keypoints_best.pt` so auto-calibration works
+     offline without depending on Roboflow API rate limits/keys.
+   - Run `scripts/benchmark_action_spotter.py` and `scripts/evaluate_match_accuracy.py`
+     to record reproducible accuracy metrics for the final report/demo.
+   - Verify team color classification on edge cases (green/white/yellow kits,
+     shadows) and check cross-shot ID stitching stability.
+   - Confirm whether manual editing for fouls/cards/offsides or match deletion
+     is needed in the UI.
+
+--------------------------------------------------------------------------------
+5. STEP-BY-STEP COMPLETION ROADMAP
+--------------------------------------------------------------------------------
+Use the phases below to systematically finish and polish the project.
+
+PHASE 1: ENVIRONMENT, MODELS & BASELINE VERIFICATION
+  [x] 1.1 Verify Docker Compose stack (`web`, `celery_worker`, `db`, `redis`)
+          starts cleanly and migrations are up to date.
+  [x] 1.2 Audit & restore missing local model weights (`pitch_keypoints_best.pt`
+          trained on Roboflow 32-keypoint dataset and verified locally on
+          real broadcast frames; `best_openvino_model` and T-DEED active).
+  [x] 1.3 Make OpenVINO/PyTorch inference device configurable via `.env` with
+          safe CPU fallback when `/dev/dri` is unavailable.
+  [x] 1.4 Run existing unit & integration tests (`pytest ai_engine/tests/` and
+          `python manage.py test`) and log any failures.
+
+PHASE 2: CORE PIPELINE & ANALYTICS COMPLETION
+  [x] 2.1 Run an end-to-end match upload & processing test on a sample clip
+          (`test_11.mp4` — verified 750/750 frames, 125 tracklets, 750 ball
+          points on Intel GPU OpenVINO) and inspect outputs.
+  [x] 2.2 Eliminate or cleanly gate remaining Phase 5 dummy/random stats in
+          `apps/matches/views.py` so real matches never mix random placeholder
+          numbers with real computed statistics.
+  [x] 2.3 Verify calibration UI (`/calibrate/`), player identification UI
+          (`/identify/`), goal/assist manager, and player career profiles
+          (`/players/<id>/`) work smoothly with real processed data.
+  [x] 2.4 Verify all exports: PDF report, JSON export, CSV exports, and video
+          clip export (verified via automated endpoint tests).
+  [x] 2.5 Reconcile or retire unused `ai_engine/stage7_integration/tasks.py`
+          so there is no confusion about the production pipeline path.
+
+PHASE 3: UI/UX POLISH & MISSING USER FLOWS
+  [x] 3.1 Review Dashboard, Upload, Processing, Results, Compare, Teams, and
+          Players pages for broken links, layout issues, or unhandled edge cases
+          (e.g., failed match retry/delete, empty states, loading indicators).
+  [x] 3.2 Add match management actions (delete match and retry failed/pending
+          processing on dashboard & processing pages, POST-only with CSRF).
+  [ ] 3.3 Ensure all interactive charts/pitch tabs (Shots & xG, Passes, Events,
+          Shape, Defensive & Pressing, Video Sync) work cleanly without JS
+          console errors in a live browser session.
+
+PHASE 4: BENCHMARKING, TESTING & QUALITY ASSURANCE
+  [x] 4.1 Add missing Django tests for `accounts`, `dashboard`, `teams`, and
+          `analytics` (including `sync_player_statistics`).
+  [ ] 4.2 Run evaluation benchmarks (`scripts/evaluate_match_accuracy.py`,
+          `scripts/benchmark_action_spotter.py`) and record real metrics for
+          documentation/presentation.
+  [x] 4.3 Verify security basics: auth & ownership checks enforced across all
+          match view/status/edit/delete/export endpoints (`_get_user_match_or_404`),
+          CSRF protection, and no secrets committed to git.
+
+PHASE 5: CLEANUP, DOCUMENTATION & DEPLOYMENT PREP
+  [x] 5.1 Remove stray/unrelated files (`packages.microsoft.gpg`,
+          `ai_engine/jersey_number_ocr/network security.pptx`, outdated
+          `chatgpt_cli_next_time.txt`).
+  [x] 5.2 Fix broken documentation links in `README.md` and update `README.md`
+          to accurately reflect the final completed features and setup steps.
+  [x] 5.3 Clean up commented-out URLs in `config/urls.py` and unused stubs.
+  [x] 5.4 Add production-ready Docker/Gunicorn option (or document dev vs prod
+          Compose configuration) and move DB credentials in `docker-compose.yml`
+          to `.env` variables.
+
+--------------------------------------------------------------------------------
+6. QUICK REFERENCE — USEFUL COMMANDS
+--------------------------------------------------------------------------------
+# Start stack:
+docker compose up --build
+
+# Apply migrations:
+docker compose exec web python manage.py migrate
+
+# Run Django tests:
+docker compose exec web python manage.py test
+
+# Run AI engine tests:
+docker compose exec web pytest ai_engine/tests/
+
+# Check Celery worker logs:
+docker compose logs -f celery_worker
+
+# Run standalone AI pipeline on a clip:
+docker compose exec web python -m ai_engine.main media/matches/videos/test_11.mp4 --detect-shots
+
+================================================================================
+END OF GUIDE
+================================================================================

@@ -52,10 +52,10 @@ services:
     restart: always
 
     environment:
-      MYSQL_DATABASE: football_db
-      MYSQL_USER: football_user
-      MYSQL_PASSWORD: football_password
-      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: ${DB_NAME:-football_db}
+      MYSQL_USER: ${DB_USER:-football_user}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-football_password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
 
     ports:
       - "3306:3306"
@@ -64,7 +64,7 @@ services:
       - mysql_data:/var/lib/mysql
 
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-prootpassword", "--silent"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 5s
       timeout: 5s
       retries: 20

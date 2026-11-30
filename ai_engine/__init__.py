@@ -17,8 +17,8 @@ Suggested build order (see project docs):
     3. stage3_team_reid      — team color + Re-ID embeddings
     4. stage4_ball_tracking  — ball-specific detection + interpolation
     5. stage5_pitch_mapping  — homography + cross-cut identity association
-    6. stage6_event_detection — possession / passes / shots
-    7. stage7_integration    — Celery task wiring into the Django DB
+    6. stage6_event_detection — possession / passes / shots / T-DEED action spotting
+    7. stage7_visualization  — annotated replay video rendering (Django Celery wiring lives in apps/matches/tasks.py)
 
 The standalone orchestrator runs Stages 1-4 on a clip and can run Stages 5-6
 when given per-shot calibration points. Enable shot detection to reset Stage 2

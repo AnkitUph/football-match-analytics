@@ -17,6 +17,7 @@ from django.db import IntegrityError, transaction
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.views.decorators.http import require_POST
 from apps.analytics.models import TeamStatistics
 from apps.reports.models import Report
 
@@ -323,13 +324,20 @@ def upload_match(request):
     return render(request, "matches/upload.html", context)
 
 
+def _get_user_match_or_404(request, public_id):
+    """Fetch a match only if owned by request.user (or if staff/superuser)."""
+    if request.user.is_staff or request.user.is_superuser:
+        return get_object_or_404(Match, public_id=public_id)
+    return get_object_or_404(Match, public_id=public_id, uploaded_by=request.user)
+
+
 @login_required
 def match_processing(request, public_id):
     """
     Shown right after upload. Polls match_status_api via JS and redirects
     to the results page automatically once status becomes COMPLETED.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
 
     # If someone revisits this URL after it's already done/failed, just
     # send them straight to where they need to be instead of re-showing
@@ -347,7 +355,7 @@ def match_status_api(request, public_id):
     tiny (no DRF) since this is the only place in the app that needs a
     JSON response - not worth adding a whole API layer for one field.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
     return JsonResponse({
         "status": match.status,
         "status_display": match.get_status_display(),
@@ -357,6 +365,41 @@ def match_status_api(request, public_id):
             if match.status == Match.MatchStatus.COMPLETED else None
         ),
     })
+
+
+@login_required
+@require_POST
+def retry_match_processing(request, public_id):
+    """Re-queue a FAILED or PENDING match for background AI processing."""
+    match = _get_user_match_or_404(request, public_id)
+    if match.status not in (Match.MatchStatus.FAILED, Match.MatchStatus.PENDING):
+        messages.info(request, "Only failed or pending matches can be retried.")
+        return redirect("matches:processing", public_id=match.public_id)
+
+    video_obj = getattr(match, "video", None)
+    if not video_obj or not video_obj.original_video:
+        messages.error(request, "Cannot retry processing: no source video is attached to this match.")
+        return redirect("dashboard:index")
+
+    match.status = Match.MatchStatus.PENDING
+    match.processing_progress = 0
+    match.save(update_fields=["status", "processing_progress", "updated_at"])
+
+    from .tasks import process_match
+    process_match.delay(match.id)
+    messages.success(request, f"Re-queued {match} for background processing.")
+    return redirect("matches:processing", public_id=match.public_id)
+
+
+@login_required
+@require_POST
+def delete_match(request, public_id):
+    """Permanently delete a match owned by the user."""
+    match = _get_user_match_or_404(request, public_id)
+    label = str(match)
+    match.delete()
+    messages.success(request, f"Deleted match {label}.")
+    return redirect("dashboard:index")
 
 
 def _load_real_stats_by_jersey(files_obj):
@@ -505,7 +548,7 @@ def _safe_float(raw, default=0.0):
 
 
 
-def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goals_by_lineup_id=None, real_assists_by_lineup_id=None, video_dur_mins=90.0):
+def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goals_by_lineup_id=None, real_assists_by_lineup_id=None, video_dur_mins=90.0, using_real_stats=False):
     """
     Phase 5: placeholder stats only, to verify the results UI before the
     real CV pipeline (Phase 6) fills these in. Uses real lineup entries
@@ -630,6 +673,42 @@ def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goa
             dribbles_completed_is_real = True
             key_passes_is_real = True
             rating_is_real = True
+        elif using_real_stats:
+            # Calibrated match, but this lineup player has no assigned track:
+            # never fabricate random numbers for untracked players on a real match.
+            passes_attempted = 0
+            passes_completed = 0
+            pass_accuracy = 0.0
+            shots = 0
+            shots_on_target = 0
+            xg = 0.0
+            distance_km = 0.0
+            distance_projected_km = 0.0
+            top_speed = 0.0
+            average_speed = 0.0
+            tackles = 0
+            interceptions = 0
+            clearances = 0
+            dribbles_completed = 0
+            key_passes = 0
+            rating = 0.0
+
+            distance_confirmed = False
+            distance_is_real = False
+            passes_completed_is_real = False
+            passes_attempted_is_real = False
+            pass_accuracy_is_real = False
+            shots_is_real = False
+            shots_on_target_is_real = False
+            xg_is_real = False
+            top_speed_is_real = False
+            average_speed_is_real = False
+            tackles_is_real = False
+            interceptions_is_real = False
+            clearances_is_real = False
+            dribbles_completed_is_real = False
+            key_passes_is_real = False
+            rating_is_real = False
         else:
             distance_km = round(rng.uniform(7.5, 11.8), 2)
             distance_projected_km = round(distance_km, 1)
@@ -668,6 +747,10 @@ def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goa
             goals = real_goals_by_lineup_id.get(lineup_entry_id, 0)
             goals_is_real = True
             goals_confirmed = True  # always human-entered — no auto-guess path exists for goals
+        elif using_real_stats:
+            goals = 0
+            goals_is_real = True
+            goals_confirmed = True
         else:
             goals = rng.choice([0, 0, 0, 0, 1, 1, 2]) if position == "FWD" else rng.choice([0, 0, 0, 0, 1])
             goals_is_real = False
@@ -693,10 +776,29 @@ def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goa
             assists = real_assists_by_lineup_id.get(lineup_entry_id, 0)
             assists_is_real = True
             assists_confirmed = True
+        elif using_real_stats:
+            assists = 0
+            assists_is_real = True
+            assists_confirmed = True
         else:
             assists = rng.choice([0, 0, 0, 1])
             assists_is_real = False
             assists_confirmed = False
+
+        if using_real_stats:
+            minutes_played = int(round(dur_mins_clean)) if (real_stats is not None or is_starting) else 0
+            fouls_committed = 0
+            fouls_suffered = 0
+            yellow_cards = 0
+            red_cards = 0
+            offsides = 0
+        else:
+            minutes_played = rng.choice([90, 90, 90, rng.randint(60, 89)])
+            fouls_committed = rng.randint(0, 4)
+            fouls_suffered = rng.randint(0, 4)
+            yellow_cards = rng.choice([0, 0, 0, 0, 1])
+            red_cards = 0
+            offsides = rng.randint(0, 3) if position == "FWD" else 0
 
         rows.append({
             "jersey_number": jersey_number,
@@ -704,7 +806,7 @@ def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goa
             "lineup_entry_id": lineup_entry_id,
             "position": position,
             "is_starting": is_starting,
-            "minutes_played": rng.choice([90, 90, 90, rng.randint(60, 89)]),
+            "minutes_played": minutes_played,
             "goals": goals,
             "goals_is_real": goals_is_real,
             "goals_confirmed": goals_confirmed,
@@ -731,11 +833,11 @@ def _dummy_player_rows(rng, lineup_qs, team, real_stats_by_jersey=None, real_goa
             "interceptions_is_real": interceptions_is_real,
             "clearances": clearances,
             "clearances_is_real": clearances_is_real,
-            "fouls_committed": rng.randint(0, 4),
-            "fouls_suffered": rng.randint(0, 4),
-            "yellow_cards": rng.choice([0, 0, 0, 0, 1]),
-            "red_cards": 0,
-            "offsides": rng.randint(0, 3) if position == "FWD" else 0,
+            "fouls_committed": fouls_committed,
+            "fouls_suffered": fouls_suffered,
+            "yellow_cards": yellow_cards,
+            "red_cards": red_cards,
+            "offsides": offsides,
             "distance_km": distance_km,
             "distance_projected_km": distance_projected_km,
             "distance_is_real": distance_is_real,
@@ -2472,18 +2574,26 @@ def build_match_report_context(match):
                     stats_dict[j]["shots_on_target"] += 1
                 stats_dict[j]["xg"] = round(stats_dict[j]["xg"] + s.get("xg", 0.0), 2)
 
-    video_dur_sec = getattr(getattr(match, "video", None), "video_duration", 0) or 0
-    video_dur_mins = round(video_dur_sec / 60.0, 1) if video_dur_sec > 0 else (match.duration or 90)
-
-    home_players = _dummy_player_rows(rng, home_lineup, match.home_team, home_stats_by_jersey, goals_by_lineup_id, assists_by_lineup_id, video_dur_mins=video_dur_mins)
-    away_players = _dummy_player_rows(rng, away_lineup, match.away_team, away_stats_by_jersey, goals_by_lineup_id, assists_by_lineup_id, video_dur_mins=video_dur_mins)
-
     # --- Team-level stats: real if this match has them, dummy otherwise ---
     real_team_stats = {
         ts.team_id: ts
         for ts in TeamStatistics.objects.filter(match=match)
     }
     using_real_stats = bool(real_team_stats)
+
+    video_dur_sec = getattr(getattr(match, "video", None), "video_duration", 0) or 0
+    video_dur_mins = round(video_dur_sec / 60.0, 1) if video_dur_sec > 0 else (match.duration or 90)
+
+    home_players = _dummy_player_rows(
+        rng, home_lineup, match.home_team, home_stats_by_jersey,
+        goals_by_lineup_id, assists_by_lineup_id,
+        video_dur_mins=video_dur_mins, using_real_stats=using_real_stats,
+    )
+    away_players = _dummy_player_rows(
+        rng, away_lineup, match.away_team, away_stats_by_jersey,
+        goals_by_lineup_id, assists_by_lineup_id,
+        video_dur_mins=video_dur_mins, using_real_stats=using_real_stats,
+    )
 
     if using_real_stats:
         home_ts = real_team_stats.get(match.home_team_id)
@@ -2718,7 +2828,7 @@ def player_heatmap(request, public_id, lineup_entry_id):
     when distance_is_real is true for that player), but this view
     checks for itself rather than trusting the caller.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
 
     ident = TrackPlayerIdentification.objects.filter(
         match=match, lineup_entry_id=lineup_entry_id
@@ -2740,7 +2850,7 @@ def player_heatmap(request, public_id, lineup_entry_id):
 
 @login_required
 def match_results(request, public_id):
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
 
     if match.status != Match.MatchStatus.COMPLETED:
         return redirect("matches:processing", public_id=match.public_id)
@@ -2831,7 +2941,7 @@ def compare_hub(request, public_id):
     Provides side-by-side performance radars, heatmaps, pass vectors,
     and key metric breakdowns.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
 
     if match.status != Match.MatchStatus.COMPLETED:
         return redirect("matches:processing", public_id=match.public_id)
@@ -2963,7 +3073,7 @@ def download_match_report_pdf(request, public_id):
     If the report does not exist yet (or if ?regenerate=1 is passed),
     it generates it on-demand using generate_match_report().
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
     report = Report.objects.filter(match=match, report_type=Report.ReportType.MATCH).first()
     if not report or not report.pdf_file or request.GET.get("regenerate") == "1":
         from apps.reports.generator import generate_match_report
@@ -2989,7 +3099,7 @@ def export_match_json(request, public_id):
     team statistics, possession, tactical coordinates, passing networks,
     convex hull shapes, shots, passes, and lineups.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
     ctx = build_match_report_context(match)
 
     payload = {
@@ -3037,7 +3147,7 @@ def export_match_csv(request, public_id, file_type):
     Direct download endpoint for match computer-vision CSV artifacts:
     tracking, passes, shots, events, ball, or player_stats.
     """
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
     files_obj = getattr(match, "files", None)
     if not files_obj:
         raise Http404("No tracking data files exist for this match.")
@@ -3074,7 +3184,7 @@ def export_match_clip(request, public_id):
     import subprocess
     import re
 
-    match = get_object_or_404(Match, public_id=public_id)
+    match = _get_user_match_or_404(request, public_id)
     video_obj = getattr(match, "video", None)
     if not video_obj:
         return JsonResponse({"error": "No video associated with this match."}, status=404)

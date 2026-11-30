@@ -45,7 +45,7 @@ Object detection, tracking, video metadata, and saved tracking artifacts are pro
 
 Some match and player fields may use placeholder/demo values when real computed values are unavailable, especially before calibration. Event and player attribution are heuristic and can be incomplete or incorrect. Automated jersey-number OCR is not enabled by default. Treat the results as analysis aids, not authoritative match data.
 
-Known tracking limitations and current pipeline notes are documented in [Tracking and Visualization Status](docs/TRACKING_AND_VISUALIZATION_STATUS.md). The broader stack analysis and proposed future work are in [Current Stack Analysis and Failures](docs/CURRENT_STACK_ANALYSIS_AND_FAILURES.md) and [Alternative Approaches and SOTA Roadmap](docs/ALTERNATIVE_APPROACHES_AND_SOTA_ROADMAP.md).
+Known tracking limitations, staged pipeline verification results, and current workplans are documented in [AI Engine Stage Workplan](docs/AI_ENGINE_STAGE_WORKPLAN.md), [AI Engine Handoff](docs/AI_ENGINE_HANDOFF_2026-10-05.md), and [Project Completion Guide](project_completion_guide.txt).
 
 ## Technology
 

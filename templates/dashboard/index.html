@@ -245,7 +245,7 @@
                                 {{ match.get_status_display }}
                             </span>
                         </td>
-                        <td style="text-align: right;">
+                        <td style="text-align: right; white-space: nowrap;">
                             {% if match.status == "COMPLETED" %}
                                 <a href="{% url 'matches:results' match.public_id %}" class="table-action-btn">
                                     Analytics Studio
@@ -253,6 +253,13 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
                                     </svg>
                                 </a>
+                            {% elif match.status == "FAILED" %}
+                                <form method="post" action="{% url 'matches:retry_processing' match.public_id %}" style="display:inline;">
+                                    {% csrf_token %}
+                                    <button type="submit" class="table-action-btn" style="cursor:pointer; color:var(--pitch-amber); background:rgba(245,158,11,0.1); border-color:rgba(245,158,11,0.3);">
+                                        Retry
+                                    </button>
+                                </form>
                             {% else %}
                                 <a href="{% url 'matches:processing' match.public_id %}" class="table-action-btn" style="color:var(--pitch-amber); background:rgba(245,158,11,0.08); border-color:rgba(245,158,11,0.25);">
                                     Monitor Pipeline
@@ -261,6 +268,12 @@
                                     </svg>
                                 </a>
                             {% endif %}
+                            <form method="post" action="{% url 'matches:delete_match' match.public_id %}" style="display:inline; margin-left:6px;" onsubmit="return confirm('Delete this match and all its analytics?');">
+                                {% csrf_token %}
+                                <button type="submit" class="table-action-btn" style="cursor:pointer; color:#f87171; background:rgba(239,68,68,0.08); border-color:rgba(239,68,68,0.25);">
+                                    Delete
+                                </button>
+                            </form>
                         </td>
                     </tr>
                     {% endfor %}
