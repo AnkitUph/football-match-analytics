@@ -52,9 +52,12 @@ def sync_player_statistics(match) -> int:
             logger.exception("Failed to read player_stats_csv for match=%s", match.id)
 
     goals_by_lineup_id = defaultdict(int)
+    assists_by_lineup_id = defaultdict(int)
     for g in MatchGoal.objects.filter(match=match, is_own_goal=False):
         if g.scorer_id is not None:
             goals_by_lineup_id[g.scorer_id] += 1
+        if g.assistant_id is not None:
+            assists_by_lineup_id[g.assistant_id] += 1
 
     track_by_lineup_id = dict(
         TrackPlayerIdentification.objects.filter(match=match).values_list("lineup_entry_id", "track_id")
@@ -96,6 +99,7 @@ def sync_player_statistics(match) -> int:
                 "key_passes": p_stats.get("key_passes", 0),
                 "rating": p_stats.get("rating", 6.0),
                 "goals": goals_by_lineup_id.get(lineup.id, 0),
+                "assists": assists_by_lineup_id.get(lineup.id, 0),
                 "minutes_played": match.duration or 90,
             },
         )

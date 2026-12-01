@@ -125,7 +125,7 @@ class TeamReidConfig:
     hf_model_name: str = "facebook/dinov2-small"
     reid_model_name: str = "facebook/dinov2-small"
     reid_embedding_dim: int = 384
-    reid_batch_size: int = 8
+    reid_batch_size: int = 16
     reid_similarity_threshold: float = 0.6  # below this -> not a confident match
     ocr_enabled: bool = True
     ocr_min_confidence: float = 0.5

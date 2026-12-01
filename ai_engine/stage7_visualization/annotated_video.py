@@ -237,9 +237,15 @@ def render_annotated_match_video(match, max_dimension: int = 1280, start_sec: in
     tmp_filepath = os.path.join(annotated_dir, f"tmp_{match.id}_{os.getpid()}_{out_filename}")
 
     # 5. Launch ffmpeg process for H.264 encoding with +faststart
+    # Use -loglevel error -nostats AND a temp file for stderr (never stderr=PIPE)
+    # to prevent the classic 64 KB Linux pipe deadlock on long (>30 min) videos.
+    import tempfile
+
     ffmpeg_cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel", "error",
+        "-nostats",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-s", f"{out_w}x{out_h}",
@@ -254,10 +260,12 @@ def render_annotated_match_video(match, max_dimension: int = 1280, start_sec: in
         tmp_filepath,
     ]
 
+    stderr_file = tempfile.TemporaryFile()
     try:
-        proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stderr=stderr_file)
     except Exception as e:
         logger.exception("Failed to start ffmpeg subprocess: %s", e)
+        stderr_file.close()
         cap.release()
         return None
 
@@ -399,9 +407,14 @@ def render_annotated_match_video(match, max_dimension: int = 1280, start_sec: in
     finally:
         cap.release()
         if proc.stdin:
-            proc.stdin.close()
-        stderr_output = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         proc.wait()
+        stderr_file.seek(0)
+        stderr_output = stderr_file.read().decode("utf-8", errors="replace")
+        stderr_file.close()
 
     if proc.returncode != 0:
         logger.error("ffmpeg failed with code %d: %s", proc.returncode, stderr_output)

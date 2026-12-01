@@ -23,32 +23,76 @@ logger = logging.getLogger(__name__)
 # Global singleton cache for processor & model to avoid reloading weights
 _DINO_PROCESSOR = None
 _DINO_MODEL = None
+_DINO_OV_COMPILED = None
 _DEVICE = None
 _DINO_MODEL_NAME = None
 
 
 def _get_dino_model(model_name: str = "facebook/dinov2-small"):
-    global _DINO_PROCESSOR, _DINO_MODEL, _DEVICE, _DINO_MODEL_NAME
-    if _DINO_MODEL is not None and _DINO_MODEL_NAME == model_name:
-        return _DINO_PROCESSOR, _DINO_MODEL, _DEVICE
+    global _DINO_PROCESSOR, _DINO_MODEL, _DINO_OV_COMPILED, _DEVICE, _DINO_MODEL_NAME
+    if (_DINO_OV_COMPILED is not None or _DINO_MODEL is not None) and _DINO_MODEL_NAME == model_name:
+        return _DINO_PROCESSOR, _DINO_MODEL, _DINO_OV_COMPILED, _DEVICE
 
-    _DINO_PROCESSOR, _DINO_MODEL, _DEVICE = None, None, None
+    _DINO_PROCESSOR, _DINO_MODEL, _DINO_OV_COMPILED, _DEVICE = None, None, None, None
     _DINO_MODEL_NAME = model_name
 
     try:
+        from pathlib import Path
         import torch
         from transformers import AutoImageProcessor, AutoModel
 
-        _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
         _DINO_PROCESSOR = AutoImageProcessor.from_pretrained(model_name)
+
+        # Prefer OpenVINO on Intel GPU (50x+ faster than CPU without NVIDIA GPU)
+        if not torch.cuda.is_available():
+            try:
+                import openvino as ov
+                from ai_engine.config import MODELS_DIR
+
+                core = ov.Core()
+                ov_devices = [d.upper() for d in core.available_devices]
+                ov_dev = "GPU" if any(d.startswith("GPU") for d in ov_devices) else "CPU"
+                safe_name = model_name.replace("/", "_")
+                ov_dir = Path(MODELS_DIR) / f"{safe_name}_openvino"
+                ov_xml = ov_dir / "model.xml"
+
+                if not ov_xml.exists():
+                    pt_model = AutoModel.from_pretrained(model_name).eval()
+
+                    class _DinoClsWrapper(torch.nn.Module):
+                        def __init__(self, m):
+                            super().__init__()
+                            self.m = m
+
+                        def forward(self, pixel_values):
+                            return self.m(pixel_values=pixel_values).last_hidden_state[:, 0, :]
+
+                    dummy = torch.zeros((1, 3, 224, 224), dtype=torch.float32)
+                    ov_model = ov.convert_model(
+                        _DinoClsWrapper(pt_model),
+                        example_input=dummy,
+                        input=[ov.PartialShape([-1, 3, 224, 224])],
+                    )
+                    ov_dir.mkdir(parents=True, exist_ok=True)
+                    ov.save_model(ov_model, str(ov_xml))
+                    del pt_model
+
+                _DINO_OV_COMPILED = core.compile_model(str(ov_xml), ov_dev)
+                _DEVICE = f"openvino:{ov_dev.lower()}"
+                logger.info(f"Loaded DINOv2 model '{model_name}' via OpenVINO on {ov_dev}")
+                return _DINO_PROCESSOR, None, _DINO_OV_COMPILED, _DEVICE
+            except Exception as ov_err:
+                logger.warning(f"OpenVINO DINOv2 acceleration unavailable ({ov_err}); falling back to PyTorch.")
+
+        _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
         _DINO_MODEL = AutoModel.from_pretrained(model_name).to(_DEVICE)
         _DINO_MODEL.eval()
         logger.info(f"Loaded DINOv2 model '{model_name}' on {_DEVICE}")
     except Exception as e:
         logger.warning(f"Could not load Hugging Face model '{model_name}': {e}. Falling back to color signatures.")
-        _DINO_PROCESSOR, _DINO_MODEL = None, None
+        _DINO_PROCESSOR, _DINO_MODEL, _DINO_OV_COMPILED = None, None, None
 
-    return _DINO_PROCESSOR, _DINO_MODEL, _DEVICE
+    return _DINO_PROCESSOR, _DINO_MODEL, _DINO_OV_COMPILED, _DEVICE
 
 
 class ReidEmbedder:
@@ -108,11 +152,11 @@ class ReidEmbedder:
             return results
 
         if self.config is not None and not self.config.use_hf_dinov2:
-            processor, model, device = None, None, None
+            processor, model, ov_compiled, device = None, None, None, None
         else:
-            processor, model, device = _get_dino_model(self.model_name)
+            processor, model, ov_compiled, device = _get_dino_model(self.model_name)
 
-        if processor is None or model is None:
+        if processor is None or (model is None and ov_compiled is None):
             # Color-histogram fallback embedding (384-dim)
             for idx, pil_img in zip(valid_indices, valid_pil_crops):
                 arr = np.array(pil_img)
@@ -128,17 +172,25 @@ class ReidEmbedder:
             return results
 
         try:
-            batch_size = max(1, self.config.reid_batch_size if self.config else 8)
+            batch_size = max(1, self.config.reid_batch_size if self.config else 16)
             all_feats = []
             for b_start in range(0, len(valid_pil_crops), batch_size):
                 chunk = valid_pil_crops[b_start : b_start + batch_size]
-                inputs = processor(images=chunk, return_tensors="pt").to(device)
-                with torch.no_grad():
-                    outputs = model(**inputs)
-                    cls_tokens = outputs.last_hidden_state[:, 0, :]
-                    norm_tokens = torch.nn.functional.normalize(cls_tokens, p=2, dim=1)
-                    all_feats.append(norm_tokens.cpu().numpy().astype(np.float32))
-                del inputs, outputs, cls_tokens, norm_tokens
+                if ov_compiled is not None:
+                    pixel_vals = processor(images=chunk, return_tensors="np")["pixel_values"].astype(np.float32)
+                    cls_np = np.asarray(ov_compiled([pixel_vals])[0], dtype=np.float32)
+                    norms = np.linalg.norm(cls_np, axis=1, keepdims=True)
+                    norms = np.where(norms > 1e-6, norms, 1.0)
+                    all_feats.append(cls_np / norms)
+                    del pixel_vals, cls_np
+                else:
+                    inputs = processor(images=chunk, return_tensors="pt").to(device)
+                    with torch.no_grad():
+                        outputs = model(**inputs)
+                        cls_tokens = outputs.last_hidden_state[:, 0, :]
+                        norm_tokens = torch.nn.functional.normalize(cls_tokens, p=2, dim=1)
+                        all_feats.append(norm_tokens.cpu().numpy().astype(np.float32))
+                    del inputs, outputs, cls_tokens, norm_tokens
 
             feats = np.concatenate(all_feats, axis=0) if all_feats else np.empty((0, self.embedding_dim), dtype=np.float32)
 

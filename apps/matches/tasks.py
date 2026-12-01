@@ -28,7 +28,7 @@ import logging
 import math
 import os
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from celery import shared_task
 from django.core.files.base import ContentFile
@@ -1263,6 +1263,16 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
     except Exception:
         non_tactical_ranges = []
 
+    # Merge adjacent/near-adjacent non-tactical cuts (<= 125 frames / 5s gap) into
+    # contiguous celebration/replay blocks so multi-angle goal celebrations (close-up ->
+    # replay 1 -> replay 2 -> kickoff) are recognized as one sustained block.
+    celebration_blocks: list[tuple[int, int]] = []
+    for seg_s, seg_e in sorted(non_tactical_ranges):
+        if celebration_blocks and (seg_s - celebration_blocks[-1][1]) <= 125:
+            celebration_blocks[-1] = (celebration_blocks[-1][0], max(celebration_blocks[-1][1], seg_e))
+        else:
+            celebration_blocks.append((seg_s, seg_e))
+
     def is_non_tactical(f_idx):
         return any(s <= f_idx <= e for s, e in non_tactical_ranges)
 
@@ -1339,7 +1349,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                 ((52.5, 0.0), (-52.5, 0.0)),
                 identities=identities,
                 pass_intervals=shot_pass_intervals,
-                celebration_intervals=non_tactical_ranges,
+                celebration_intervals=celebration_blocks,
             )
         )
     shot_events.sort(key=lambda event: event.frame_idx)
@@ -1548,12 +1558,13 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     p["tdeed_confidence"] = matching_tp.get("confidence", 0.5)
                     p["source"] = "tracking+tdeed"
 
-        # Merge / cross-reference shots
+        # Merge / cross-reference shots (never discard heuristic goals or fabricate a default goal)
+        tdeed_defending_goals = infer_team_defending_goals(
+            identities, cls_by_track=cls_by_track, ball_trajectory=ball_pitch_trajectory
+        )
         tdeed_shot_events = []
         for s in tdeed_shots:
             f = int(s.get("frame", 0))
-            # Inference frames can land between tracked ball frames; use the
-            # nearest available ball sample within 35 frames for attribution.
             b_pt = ball_pt_map.get(f)
             ball_frame = f
             if b_pt is None and ball_pt_map:
@@ -1563,10 +1574,11 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                 else:
                     b_pt = None
 
+            sx, sy = None, None
+            inferred_target_goal = None
             if b_pt is not None and b_pt.x_m is not None and b_pt.y_m is not None:
                 sx, sy = b_pt.x_m, b_pt.y_m
             else:
-                # Find players active around frame f to infer attacking zone pitch position
                 f_players = [
                     ident.trajectory[fid]
                     for ident in identities
@@ -1578,10 +1590,39 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     sx = 35.0 if avg_x >= 0 else -35.0
                     sy = 0.0
                 else:
-                    sx, sy = (35.0, 0.0)
+                    # Ground via nearest recent possession event within +/- 150 frames (6s)
+                    recent_poss = [
+                        pe for pe in possession_events
+                        if abs(pe.frame_idx - f) <= 150 and pe.player_master_id is not None
+                    ]
+                    if recent_poss:
+                        nearest_pe = min(recent_poss, key=lambda pe: abs(pe.frame_idx - f))
+                        pe_ident = next((i for i in identities if i.master_id == nearest_pe.player_master_id), None)
+                        if pe_ident and pe_ident.team in tdeed_defending_goals:
+                            def_goal = tdeed_defending_goals[pe_ident.team]
+                            inferred_target_goal = (-def_goal[0], 0.0)
+                            sx = 35.0 if inferred_target_goal[0] > 0 else -35.0
+                            sy = 0.0
 
-            target_goal = (52.5, 0.0) if sx >= 0 else (-52.5, 0.0)
+            # Skip completely ungrounded shots instead of dumping them onto a hardcoded side
+            if sx is None or sy is None:
+                continue
+
+            target_goal = inferred_target_goal or ((52.5, 0.0) if sx >= 0 else (-52.5, 0.0))
             dist = ((target_goal[0] - sx) ** 2 + (target_goal[1] - sy) ** 2) ** 0.5
+
+            # Broadcast celebration-cut goal check for grounded T-DEED shots:
+            # Require a real ball track (b_pt) and an extended goal celebration/replay cut (>= 500 frames / 20s)
+            # so routine 10s save/foul replays are not misclassified as goals.
+            is_goal_flag = (s.get("label") == "GOAL")
+            if not is_goal_flag and b_pt is not None and celebration_blocks and dist <= 25.0:
+                has_celebration_cut = any(
+                    0 <= (cut_start - f) <= 175 and (cut_end - cut_start) >= 500
+                    for cut_start, cut_end in celebration_blocks
+                )
+                if has_celebration_cut:
+                    is_goal_flag = True
+
             from ai_engine.utils.types import Event
             tdeed_shot_events.append(
                 Event(
@@ -1594,7 +1635,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                         "alignment": 0.95,
                         "target_goal": target_goal,
                         "is_on_target": True,
-                        "is_goal": (s.get("label") == "GOAL"),
+                        "is_goal": is_goal_flag,
                         "source": "tdeed",
                         "tdeed_confidence": round(float(s.get("confidence", 0.5)), 2),
                         "shot_x": round(sx, 2),
@@ -1603,11 +1644,26 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                 )
             )
 
-        # Use T-DEED shots when they can be linked to tracked ball positions.
-        # An empty shot set is a model miss, not evidence that no shots
-        # occurred, so retain the heuristic detections as the fallback.
+        # Merge T-DEED shots with heuristic detect_shots() instead of overwriting:
+        # preserve real heuristic coordinates and confirmed 3D-net/celebration goals,
+        # and deduplicate overlapping detections within +/- 75 frames (3s).
         if tdeed_shot_events:
-            shot_events = tdeed_shot_events
+            merged_shots = list(shot_events)
+            for ts_ev in tdeed_shot_events:
+                overlap = next(
+                    (hs for hs in merged_shots if abs(hs.frame_idx - ts_ev.frame_idx) <= 75),
+                    None,
+                )
+                if overlap is not None:
+                    overlap.metadata["tdeed_confidence"] = ts_ev.metadata.get("tdeed_confidence", 0.5)
+                    overlap.metadata["source"] = "tracking+tdeed"
+                    if ts_ev.metadata.get("is_goal"):
+                        overlap.metadata["is_goal"] = True
+                        overlap.metadata["is_on_target"] = True
+                else:
+                    merged_shots.append(ts_ev)
+            merged_shots.sort(key=lambda ev: ev.frame_idx)
+            shot_events = merged_shots
         elif tdeed_inference_succeeded:
             reason = "no SHOT/GOAL predictions" if not tdeed_shots else "predictions could not be linked to ball tracking"
             logger.warning("T-DEED produced %s; retaining %d heuristic shots", reason, len(shot_events))
@@ -1897,28 +1953,188 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     scorer_lid = candidate_lineup.id
                     track_to_lineup[s["track_id"]] = scorer_lid
 
+            # Auto-attribute assist: last completed same-team pass within 12s (300 frames) before the goal
+            assistant_lid = None
+            goal_frame = int(s.get("frame_idx", 0))
+            assist_candidates = [
+                p for p in recorded_passes
+                if p.get("is_completed")
+                and p.get("team") == s["team"]
+                and 0 < (goal_frame - int(p.get("frame_idx", 0))) <= 300
+            ]
+            if assist_candidates:
+                last_pass = max(assist_candidates, key=lambda p: int(p.get("frame_idx", 0)))
+                passer_tid = last_pass.get("passer_track_id") or last_pass.get("player_id")
+                if passer_tid is not None:
+                    try:
+                        cand_assist_lid = track_to_lineup.get(int(passer_tid))
+                        if cand_assist_lid and cand_assist_lid != scorer_lid:
+                            assistant_lid = cand_assist_lid
+                    except (ValueError, TypeError):
+                        pass
+
             goal_obj, created = MatchGoal.objects.get_or_create(
                 match=match,
                 team=goal_team,
                 minute=s["minute"],
                 defaults={
                     "scorer_id": scorer_lid,
+                    "assistant_id": assistant_lid,
                     "is_own_goal": False,
                 },
             )
+            update_fields = []
             if not created and scorer_lid and not goal_obj.scorer_id:
                 goal_obj.scorer_id = scorer_lid
-                goal_obj.save(update_fields=["scorer"])
+                update_fields.append("scorer")
+            if not created and assistant_lid and not goal_obj.assistant_id:
+                goal_obj.assistant_id = assistant_lid
+                update_fields.append("assistant")
+            if update_fields:
+                goal_obj.save(update_fields=update_fields)
     _recompute_match_score(match)
 
     goals_by_track_id = defaultdict(int)
+    assists_by_track_id = defaultdict(int)
     lineup_goals = defaultdict(int)
+    lineup_assists = defaultdict(int)
     for g in MatchGoal.objects.filter(match=match, is_own_goal=False):
         if g.scorer_id is not None:
             lineup_goals[g.scorer_id] += 1
+        if g.assistant_id is not None:
+            lineup_assists[g.assistant_id] += 1
     for tid, lid in track_to_lineup.items():
         if lid in lineup_goals:
             goals_by_track_id[tid] = lineup_goals[lid]
+        if lid in lineup_assists:
+            assists_by_track_id[tid] = lineup_assists[lid]
+
+    # --- Cross-shot tactical formation-zone tracklet aggregation ---
+    # Over a 45-min broadcast with many camera cuts, each starter appears across
+    # dozens of short tracklets. Anchor each starter to their 2D formation slot
+    # centroid (oriented by defending goal) so unassigned same-team, same-role
+    # tracklets roll up evenly across all 11 starters with zero fabricated data.
+    from apps.matches.models import MatchLineup as _MatchLineup
+    from ai_engine.stage5_pitch_mapping.formation_matcher import get_formation_slots
+
+    lineup_rows_by_id = {
+        row.id: row
+        for row in _MatchLineup.objects.filter(match=match)
+    }
+    anchor_meta_by_team = {Team.TEAM_A: [], Team.TEAM_B: []}
+
+    for team_enum in (Team.TEAM_A, Team.TEAM_B):
+        team_anchors = [
+            ident for ident in identities
+            if ident.master_id in track_to_lineup and ident.team == team_enum
+        ]
+        if not team_anchors:
+            continue
+        def_goal = team_defending_goal.get(team_enum, (-52.5, 0.0))
+        defending_left = (def_goal[0] < 0)
+
+        # Infer formation template from actual starter role counts (e.g. 4-2-3-1, 4-4-2, 4-3-3)
+        role_counts = Counter(
+            (lineup_rows_by_id[track_to_lineup[i.master_id]].position or "MID").upper()
+            for i in team_anchors
+            if track_to_lineup[i.master_id] in lineup_rows_by_id
+        )
+        n_def = role_counts.get("DEF", 0)
+        n_mid = role_counts.get("MID", 0)
+        n_fwd = role_counts.get("FWD", 0)
+        if n_def == 4 and n_mid == 5 and n_fwd == 1:
+            fmt = "4-2-3-1"
+        elif n_def == 4 and n_mid == 4 and n_fwd == 2:
+            fmt = "4-4-2"
+        elif n_def == 3 and n_mid == 5 and n_fwd == 2:
+            fmt = "3-5-2"
+        elif n_def == 3 and n_mid == 4 and n_fwd == 3:
+            fmt = "3-4-3"
+        else:
+            fmt = "4-3-3"
+
+        slots = get_formation_slots(fmt, defending_left=defending_left)
+        slots_by_role = defaultdict(list)
+        for sl in slots:
+            slots_by_role[sl["role"]].append((float(sl["x"]), float(sl["y"])))
+
+        # Sort team anchors deterministically by jersey number within each role and bind to formation slots
+        by_role = defaultdict(list)
+        for ident in team_anchors:
+            lid = track_to_lineup[ident.master_id]
+            lrow = lineup_rows_by_id.get(lid)
+            pos_str = (lrow.position or "MID").upper() if lrow else "MID"
+            jersey_num = lrow.jersey_number if lrow else 99
+            by_role[pos_str].append((jersey_num, ident))
+
+        for pos_str, items in by_role.items():
+            items.sort(key=lambda x: x[0])
+            role_slots = list(slots_by_role.get(pos_str, []))
+            for idx_item, (_, ident) in enumerate(items):
+                tid = ident.master_id
+                is_gk_anchor = (pos_str == "GK") or (cls_by_track.get(tid) in (ObjectClass.GOALKEEPER, "goalkeeper"))
+                if idx_item < len(role_slots):
+                    sx_a, sy_a = role_slots[idx_item]
+                else:
+                    pts = list(ident.trajectory.values())
+                    xs = [p.x_m for p in pts if p.x_m is not None]
+                    ys = [p.y_m for p in pts if p.y_m is not None]
+                    sx_a = float(np.median(xs)) if xs else 0.0
+                    sy_a = float(np.median(ys)) if ys else 0.0
+                anchor_meta_by_team[team_enum].append((tid, sx_a, sy_a, is_gk_anchor))
+
+    for identity in identities:
+        tid = identity.master_id
+        if tid in track_to_lineup or identity.team not in anchor_meta_by_team:
+            continue
+        if getattr(identity, "cls", None) in (ObjectClass.REFEREE, ObjectClass.BALL) or cls_by_track.get(tid) in (ObjectClass.REFEREE, "referee"):
+            continue
+        anchors = anchor_meta_by_team[identity.team]
+        if not anchors:
+            continue
+        pts = list(identity.trajectory.values())
+        xs = [p.x_m for p in pts if p.x_m is not None]
+        ys = [p.y_m for p in pts if p.y_m is not None]
+        if not xs:
+            continue
+        ux = float(np.median(xs))
+        uy = float(np.median(ys))
+        is_gk_frag = (cls_by_track.get(tid) in (ObjectClass.GOALKEEPER, "goalkeeper")) or (abs(ux) > 40.0)
+        same_role = [a for a in anchors if a[3] == is_gk_frag]
+        pool = same_role if same_role else anchors
+        target_tid = min(pool, key=lambda a: (ux - a[1]) ** 2 + (uy - a[2]) ** 2)[0]
+
+        # Roll up real physical metrics
+        src_phys = physical_by_track_id.get(tid)
+        if src_phys:
+            dst_phys = physical_by_track_id.setdefault(
+                target_tid,
+                {"distance_m": 0.0, "top_speed_kmh": 0.0, "average_speed_kmh": 0.0, "minutes_played": 1},
+            )
+            src_d = float(src_phys.get("distance_m", 0.0) or 0.0)
+            dst_d = float(dst_phys.get("distance_m", 0.0) or 0.0)
+            total_d = dst_d + src_d
+            if total_d > 0:
+                src_avg = float(src_phys.get("average_speed_kmh", 0.0) or 0.0)
+                dst_avg = float(dst_phys.get("average_speed_kmh", 0.0) or 0.0)
+                dst_phys["average_speed_kmh"] = round((dst_avg * dst_d + src_avg * src_d) / total_d, 1)
+            dst_phys["distance_m"] = total_d
+            dst_phys["top_speed_kmh"] = max(
+                float(dst_phys.get("top_speed_kmh", 0.0) or 0.0),
+                float(src_phys.get("top_speed_kmh", 0.0) or 0.0),
+            )
+
+        # Roll up real event counts
+        passes_completed_by_track_id[target_tid] += passes_completed_by_track_id.get(tid, 0)
+        passes_attempted_by_track_id[target_tid] += passes_attempted_by_track_id.get(tid, 0)
+        shots_by_track_id[target_tid] += shots_by_track_id.get(tid, 0)
+        shots_on_target_by_track_id[target_tid] += shots_on_target_by_track_id.get(tid, 0)
+        xg_by_track_id[target_tid] += xg_by_track_id.get(tid, 0.0)
+        tackles_by_track_id[target_tid] += tackles_by_track_id.get(tid, 0)
+        interceptions_by_track_id[target_tid] += interceptions_by_track_id.get(tid, 0)
+        clearances_by_track_id[target_tid] += clearances_by_track_id.get(tid, 0)
+        dribbles_by_track_id[target_tid] += dribbles_by_track_id.get(tid, 0)
+        key_passes_by_track_id[target_tid] += key_passes_by_track_id.get(tid, 0)
 
     ratings_by_track_id = {}
     for identity in identities:
@@ -1934,6 +2150,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             sot = sh
         xg_val = xg_by_track_id.get(tid, 0.0)
         gl = goals_by_track_id.get(tid, 0)
+        ast = assists_by_track_id.get(tid, 0)
         tack = tackles_by_track_id.get(tid, 0)
         inter = interceptions_by_track_id.get(tid, 0)
         clear = clearances_by_track_id.get(tid, 0)
@@ -1944,7 +2161,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         player_stats_dict = {
             "minutes_played": mins,
             "goals": gl,
-            "assists": 0,
+            "assists": ast,
             "shots": sh,
             "shots_on_target": sot,
             "passes_attempted": att,
@@ -2138,15 +2355,33 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         pass
 
     if finalize:
+        video_obj = getattr(match, "video", None)
+        has_annotated = bool(
+            video_obj
+            and video_obj.annotated_video
+            and video_obj.annotated_video.name
+            and video_obj.annotated_video.storage.exists(video_obj.annotated_video.name)
+        )
+        if not has_annotated:
+            # Render synchronously BEFORE marking COMPLETED so /results/ never opens without the annotated video
+            match.processing_progress = 92
+            match.save(update_fields=["processing_progress", "updated_at"])
+            try:
+                from ai_engine.stage7_visualization.annotated_video import render_annotated_match_video
+                render_annotated_match_video(match)
+            except Exception:
+                logger.exception("Failed to render annotated video for match=%s", match.id)
+
         match.status = Match.MatchStatus.COMPLETED
         match.processing_progress = 100
         match.save(update_fields=["status", "processing_progress", "updated_at"])
 
-        # Ensure annotated replay video is refreshed asynchronously if this was a post-match recalibration
-        try:
-            render_match_video.delay(match.id)
-        except Exception:
-            logger.exception("Failed to dispatch render_match_video for match=%s", match.id)
+        if has_annotated:
+            # Refresh existing annotated replay asynchronously after a post-match recalibration
+            try:
+                render_match_video.delay(match.id)
+            except Exception:
+                logger.exception("Failed to dispatch render_match_video for match=%s", match.id)
 
 
 @shared_task

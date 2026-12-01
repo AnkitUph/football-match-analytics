@@ -193,7 +193,7 @@ def compute_continuous_possession(
     ball_trajectory: list[BallTrajectoryPoint],
     identities: list[MasterIdentity],
     fps: float = 25.0,
-    control_radius_m: float = 4.5,
+    control_radius_m: float = 3.0,
 ) -> dict:
     """
     Computes frame-by-frame ball possession across all frames using hybrid 2D/3D tracking:
@@ -231,10 +231,11 @@ def compute_continuous_possession(
     frames_since_control = 0
     max_carry_frames = int(1.5 * fps)
 
-    # Debounce discrete possession change events with a rolling window
-    # Prevents micro-oscillations during contested tackles
+    # Debounce discrete possession change events AND team switches with a rolling window
+    # Prevents 1-frame defender flicker during passes or contested tackles
     window_size = 5
     recent_closest: deque = deque(maxlen=window_size)
+    recent_teams: deque = deque(maxlen=window_size)
     event_holder_id = None
 
     # Pre-index players by frame_idx: frame_idx -> [(identity, pos, det)]
@@ -250,6 +251,16 @@ def compute_continuous_possession(
                 identities_by_frame[f].append((identity, None, det))
 
     for point in valid_points:
+        # Do not let Kalman-interpolated ball frames flip possession to a nearby defender;
+        # carry existing team control cleanly across brief interpolated gaps.
+        if getattr(point, "interpolated", False):
+            frames_since_control += 1
+            if frames_since_control > max_carry_frames:
+                current_team = None
+            if current_team in frame_counts:
+                frame_counts[current_team] += 1
+            continue
+
         closest_id, closest_dist = None, float("inf")
         has_pitch = (point.x_m is not None)
         bx, by = (point.x_m, point.y_m) if has_pitch else (point.x_px, point.y_px)
@@ -275,12 +286,20 @@ def compute_continuous_possession(
             p_team = team_by_id.get(closest_id)
             if p_team in frame_counts:
                 frames_since_control = 0
-                current_team = p_team
+                recent_teams.append(p_team)
+                if current_team is None:
+                    current_team = p_team
+                else:
+                    # Switch team only when the new team holds majority in rolling window
+                    top_team, top_cnt = Counter(recent_teams).most_common(1)[0]
+                    if top_cnt >= 3:
+                        current_team = top_team
             recent_closest.append(closest_id)
         else:
             frames_since_control += 1
             if frames_since_control > max_carry_frames:
                 current_team = None
+                recent_teams.clear()
             recent_closest.append(None)
 
         if current_team in frame_counts:
@@ -418,33 +437,67 @@ def detect_corner_kicks(
     fps: float = 25.0,
 ) -> list[dict]:
     """
-    Detects corner kicks: ball starting from near corner flag coordinates
-    (|x| >= 47.0m, |y| >= 28.0m) and traveling into the penalty box area.
+    Detects genuine corner kicks:
+    - Ball originates strictly near a corner arc (|x| >= 48.5m, |y| >= 29.5m).
+    - Requires a set-piece pause / low-speed setup (< 4.5 m/s) right before
+      delivery so open-play wing dribbles/crosses aren't miscounted as corners.
+    - Ball must then travel >= 10.0m into the penalty box (|x| >= 33.0, |y| <= 20.5).
+    - Cooldown of 15s (375 frames) prevents double-counting a single corner sequence.
+    - Credits the attacking team for that goal using infer_team_defending_goals.
     """
-    valid_points = [p for p in ball_trajectory if p.x_m is not None]
+    valid_points = [p for p in ball_trajectory if p.x_m is not None and p.y_m is not None]
     corners = []
-    last_corner_frame = -100
+    cooldown_frames = int(round(15.0 * fps))
+    last_corner_frame = -cooldown_frames
+
+    team_defending_goal = infer_team_defending_goals(identities, ball_trajectory=valid_points) if identities else {}
 
     for idx, cur in enumerate(valid_points):
-        if (cur.frame_idx - last_corner_frame) < 100:
+        if (cur.frame_idx - last_corner_frame) < cooldown_frames:
             continue
 
-        if abs(cur.x_m) >= 45.0 and abs(cur.y_m) >= 26.0:
-            # Check if ball enters box (|x| >= 32.0, |y| <= 22.0) within subsequent 10 to 75 frames
+        if abs(cur.x_m) >= 48.5 and abs(cur.y_m) >= 29.5:
+            # Verify set-piece dwell / low-speed setup before the kick
+            prev_pts = [
+                p for p in valid_points[max(0, idx - 12):idx]
+                if 0 < (cur.frame_idx - p.frame_idx) <= 15
+            ]
+            is_dead_ball = True
+            if prev_pts:
+                prev = prev_pts[-1]
+                dt = max(1, cur.frame_idx - prev.frame_idx) / fps
+                pre_speed = (((cur.x_m - prev.x_m) ** 2 + (cur.y_m - prev.y_m) ** 2) ** 0.5) / dt
+                if pre_speed > 4.5:
+                    is_dead_ball = False
+            if not is_dead_ball:
+                continue
+
+            # Check if ball is delivered clearly into the penalty box (>= 10m travel)
             enters_box = any(
-                10 <= (nxt.frame_idx - cur.frame_idx) <= 75 and abs(nxt.x_m) >= 32.0 and abs(nxt.y_m) <= 22.0
-                for nxt in valid_points[idx + 1:idx + 50]
+                8 <= (nxt.frame_idx - cur.frame_idx) <= 75
+                and abs(nxt.x_m) >= 33.0
+                and abs(nxt.y_m) <= 20.5
+                and (((nxt.x_m - cur.x_m) ** 2 + (nxt.y_m - cur.y_m) ** 2) ** 0.5) >= 10.0
+                for nxt in valid_points[idx + 1:idx + 60]
             )
             if enters_box:
-                closest_id, closest_team = None, None
+                target_goal = (52.5, 0.0) if cur.x_m > 0 else (-52.5, 0.0)
+                attacking_teams = [t for t, def_g in team_defending_goal.items() if def_g != target_goal]
+                inferred_team = attacking_teams[0].value if attacking_teams else None
+
+                closest_id, closest_team = None, inferred_team
+                best_d = float("inf")
                 for ident in identities:
+                    if ident.team in (Team.REFEREE, Team.UNKNOWN):
+                        continue
                     pos = ident.trajectory.get(cur.frame_idx)
                     if pos:
                         d = ((pos.x_m - cur.x_m) ** 2 + (pos.y_m - cur.y_m) ** 2) ** 0.5
-                        if d <= 5.0:
+                        if d <= 5.0 and d < best_d:
+                            best_d = d
                             closest_id = ident.master_id
-                            closest_team = ident.team.value if hasattr(ident.team, "value") else str(ident.team)
-                            break
+                            if closest_team is None:
+                                closest_team = ident.team.value if hasattr(ident.team, "value") else str(ident.team)
 
                 corners.append({
                     "frame_idx": cur.frame_idx,
@@ -811,15 +864,16 @@ def detect_shots(
                     is_on_target = True
 
             # Broadcast goal verification:
-            # If a shot on target inside the attacking zone is followed within 175 frames (7s)
-            # by an extended broadcast celebration/replay cut (>= 300 frames / 12s)
-            if not is_goal and celebration_intervals and is_on_target and origin_dist <= 25.0 and alignment >= 0.85:
+            # A real goal is followed by an extended celebration + slow-motion replay + kickoff cut
+            # (>= 500 frames / 20s), whereas routine saves/corners have much shorter 8-14s replays.
+            if not is_goal and celebration_intervals and origin_dist <= 35.0 and alignment >= 0.90:
                 has_major_cut = any(
-                    0 <= (cut_start - current.frame_idx) <= 175 and (cut_end - cut_start) >= 300
+                    0 <= (cut_start - current.frame_idx) <= 400 and (cut_end - cut_start) >= 500
                     for cut_start, cut_end in celebration_intervals
                 )
                 if has_major_cut:
                     is_goal = True
+                    is_on_target = True
 
             events.append(
                 Event(
@@ -1284,33 +1338,37 @@ def compute_player_rating(
         distance_m = stats.get("distance_m", stats.get("distance_covered", distance_m))
         xg = stats.get("xg", xg)
 
+    import math
+
     score = 6.0
 
-    # Attacking
+    # Attacking (high-impact match-deciding actions)
     score += goals * 1.0
     score += assists * 0.6
-    score += shots_on_target * 0.35
-    score += max(0, shots - shots_on_target) * 0.15
-    score += xg * 0.4
-    score += key_passes * 0.3
-    score += dribbles * 0.25
+    score += min(0.8, shots_on_target * 0.25 + max(0, shots - shots_on_target) * 0.08)
+    score += min(0.6, xg * 0.35)
+    score += min(0.6, key_passes * 0.2)
+    score += min(0.5, 0.18 * math.log1p(max(0, dribbles)))
 
-    # Passing
-    score += passes_completed * 0.08
+    # Passing (logarithmic volume scaling + accuracy reward/penalty)
+    score += min(0.8, 0.22 * math.log1p(max(0, passes_completed)))
     if passes_attempted > 0:
-        incompletions = passes_attempted - passes_completed
-        score -= incompletions * 0.12
+        incompletions = max(0, passes_attempted - passes_completed)
+        score -= min(0.5, incompletions * 0.04)
         acc = passes_completed / passes_attempted
-        if acc >= 0.85 and passes_attempted >= 2:
+        if acc >= 0.80 and passes_attempted >= 3:
             score += 0.2
 
-    # Defending
-    score += tackles * 0.3
-    score += interceptions * 0.25
-    score += clearances * 0.15
+    # Defending (diminishing returns so high-volume full-half duels don't saturate at 9.5)
+    def_bonus = (
+        0.22 * math.log1p(max(0, tackles))
+        + 0.18 * math.log1p(max(0, interceptions))
+        + 0.12 * math.log1p(max(0, clearances))
+    )
+    score += min(0.95, def_bonus)
 
-    # Physical activity bonus
-    score += min(0.5, (distance_m / 100.0) * 0.05)
+    # Physical workrate bonus
+    score += min(0.4, (max(0.0, distance_m) / 2500.0) * 0.4)
 
     return round(max(5.5, min(9.5, score)), 1)
 
