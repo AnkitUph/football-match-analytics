@@ -45,7 +45,7 @@ Object detection, tracking, video metadata, and saved tracking artifacts are pro
 
 Some match and player fields may use placeholder/demo values when real computed values are unavailable, especially before calibration. Event and player attribution are heuristic and can be incomplete or incorrect. Automated jersey-number OCR is not enabled by default. Treat the results as analysis aids, not authoritative match data.
 
-Known tracking limitations, staged pipeline verification results, and current workplans are documented in [AI Engine Stage Workplan](docs/AI_ENGINE_STAGE_WORKPLAN.md), [AI Engine Handoff](docs/AI_ENGINE_HANDOFF_2026-10-05.md), and [Project Completion Guide](project_completion_guide.txt).
+Known tracking limitations, staged pipeline verification results, and completed milestones are documented in [Project Completion Guide](project_completion_guide.txt).
 
 ## Technology
 
@@ -134,7 +134,6 @@ ai_engine/
   stage4_ball_tracking/ Ball tracking and interpolation
   stage7_visualization/ Annotated video generation
 config/           Django project settings and URL configuration
-docs/             Engineering notes and project documentation
 media/            Uploaded and sample media (may not be included in every checkout)
 ```
 
@@ -142,7 +141,7 @@ media/            Uploaded and sample media (may not be included in every checko
 
 - Django settings are in `config/`; environment variables are loaded from `.env`.
 - The default Compose stack starts the Django development server. Do not use the development server or the sample credentials for production.
-- Python dependencies are listed in the root `requirements.txt`; vision-engine-specific dependencies are also listed in `ai_engine/requirements.txt`.
+- Python dependencies are listed in the root `requirements.txt`.
 - To create an administrator account inside the running web container:
 
   ```bash

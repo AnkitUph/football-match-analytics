@@ -131,13 +131,7 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = 'static/'
-
-# Default primary key field type
-# https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
-
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
-
 
 STATIC_URL = "static/"
 STATICFILES_DIRS = [
@@ -148,6 +142,17 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# Isolate test uploads into a temporary directory so `manage.py test` never pollutes media/
+import sys
+if "test" in sys.argv:
+    import atexit
+    import shutil
+    import tempfile
+
+    _TEST_MEDIA_ROOT = tempfile.mkdtemp(prefix="football_test_media_")
+    MEDIA_ROOT = Path(_TEST_MEDIA_ROOT)
+    atexit.register(shutil.rmtree, _TEST_MEDIA_ROOT, ignore_errors=True)
 
 
 

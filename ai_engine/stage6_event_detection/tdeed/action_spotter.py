@@ -18,16 +18,10 @@ from torch.utils.data import DataLoader
 
 # Default paths
 BASE_DIR = TDEED_DIR.parent.parent.parent
-FINETUNED_WEIGHTS = BASE_DIR / "ai_engine" / "models" / "finetuned" / "tdeed_ball_finetuned_epoch5.pt"
 PRETRAINED_WEIGHTS = BASE_DIR / "ai_engine" / "models" / "tdeed_ball_action_spotter.pt"
 
 env_weights = os.environ.get("TDEED_WEIGHTS_PATH")
-if env_weights:
-    DEFAULT_WEIGHTS = Path(env_weights)
-elif FINETUNED_WEIGHTS.is_file():
-    DEFAULT_WEIGHTS = FINETUNED_WEIGHTS
-else:
-    DEFAULT_WEIGHTS = PRETRAINED_WEIGHTS
+DEFAULT_WEIGHTS = Path(env_weights) if env_weights else PRETRAINED_WEIGHTS
 
 DEFAULT_CONFIG = BASE_DIR / "ai_engine" / "models" / "tdeed_ball_action_spotter.json"
 
