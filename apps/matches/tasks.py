@@ -576,7 +576,9 @@ def _run_automatic_calibration(match, video_path, shot_segments, num_anchors=4, 
                         if sha256_file(mv.original_video.path) != curr_digest:
                             continue
                         prev_cals = MatchCalibration.objects.filter(match=mv.match)
-                        if prev_cals.count() >= 3:
+                        from ai_engine.stage5_pitch_mapping.smart_assist import has_local_pitch_model
+                        min_reuse = 60 if has_local_pitch_model() else 3
+                        if prev_cals.count() >= min_reuse:
                             for pc in prev_cals:
                                 MatchCalibration.objects.update_or_create(
                                     match=match,
@@ -615,9 +617,16 @@ def _run_automatic_calibration(match, video_path, shot_segments, num_anchors=4, 
             for shot in shot_segments
         )
 
-    # Scale anchor count with video duration: 1 anchor per ~60 seconds (1500 frames)
-    # Ensures long clips have sufficient calibration coverage even when optical flow loses tracking
-    num_anchors = max(num_anchors, total_frames // 1500)
+    # Scale anchor density with video duration:
+    # - Local offline pitch_keypoints_best.pt: 1 anchor per ~15s (375 frames) for dense
+    #   calibrated coverage (~3-4x more calibrated frames, zero API cost).
+    # - Cloud Roboflow API fallback: 1 anchor per ~60s (1500 frames) to conserve API calls.
+    from ai_engine.stage5_pitch_mapping.smart_assist import has_local_pitch_model
+    if has_local_pitch_model():
+        num_anchors = max(num_anchors, total_frames // 375)
+        samples_per_window = min(samples_per_window, 2)
+    else:
+        num_anchors = max(num_anchors, total_frames // 1500)
 
     saved_count = 0
     for i in range(num_anchors):
@@ -1924,6 +1933,23 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
 
     track_to_lineup = dict(TrackPlayerIdentification.objects.filter(match=match).values_list("track_id", "lineup_entry_id"))
 
+    # Hybrid Multi-Modal Goal Verification (Scorebug OCR Delta + Audio Roar + Kickoff Reset)
+    try:
+        from ai_engine.stage6_event_detection.goal_verifier import verify_goals_hybrid
+        recorded_shots, goal_verify_info = verify_goals_hybrid(
+            video_path=video_path,
+            home_short=match.home_team.short_name,
+            away_short=match.away_team.short_name,
+            recorded_shots=recorded_shots,
+            ball_trajectory=ball_pitch_trajectory,
+            identities=identities,
+            celebration_blocks=celebration_blocks,
+            fps=25.0,
+        )
+        logger.info("Hybrid goal verification for match=%s: %s", match.id, goal_verify_info)
+    except Exception:
+        logger.exception("Hybrid goal verification failed for match=%s; retaining heuristic goals", match.id)
+
     # Auto-sync confirmed goals to MatchGoal and update scoreboard
     # Clear stale auto-synced goals for this match to ensure clean sync
     MatchGoal.objects.filter(match=match).delete()
@@ -1993,6 +2019,8 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             if update_fields:
                 goal_obj.save(update_fields=update_fields)
     _recompute_match_score(match)
+    TeamStatistics.objects.filter(match=match, team=match.home_team).update(goals=match.home_score)
+    TeamStatistics.objects.filter(match=match, team=match.away_team).update(goals=match.away_score)
 
     goals_by_track_id = defaultdict(int)
     assists_by_track_id = defaultdict(int)

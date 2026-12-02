@@ -120,3 +120,77 @@ def test_stage6_events_detection():
     assert len(passes) >= 1
     assert passes[0].player_master_id == 1
     assert passes[0].target_master_id == 2
+
+
+def test_upgrade1_legibility_gate_and_lineup_whitelist_ocr():
+    from ai_engine.stage3_team_reid.jersey_ocr import (
+        aggregate_jersey_number,
+        compute_crop_legibility_score,
+    )
+    # Blank/blurry crop must be rejected by legibility gate
+    blurry = np.full((60, 30, 3), 120, dtype=np.uint8)
+    assert compute_crop_legibility_score(blurry) == 0.0
+
+    # High-contrast crisp synthetic crop passes legibility gate
+    sharp = np.zeros((60, 30, 3), dtype=np.uint8)
+    sharp[15:45, 8:22] = 255
+    assert compute_crop_legibility_score(sharp) > 0.0
+
+    # Lineup whitelist rejects impossible numbers even with multiple reads
+    readings = [(99, 0.95), (99, 0.92), (10, 0.85), (10, 0.82)]
+    num, conf = aggregate_jersey_number(readings, min_agreeing_reads=2, allowed_jerseys={2, 10, 19})
+    assert num == 10
+    assert conf > 0.8
+
+
+def test_upgrade2_deep_eiou_and_jersey_anchored_stitcher():
+    from ai_engine.stage2_tracking.stitcher import compute_expanded_iou, stitch_tracklets
+    from ai_engine.utils.types import Tracklet
+
+    assert compute_expanded_iou((100, 100, 140, 200), (145, 100, 185, 200), expand_ratio=0.5) > 0.0
+
+    # Two fragments of same player separated by 10 frames with motion continuity + matching jersey
+    t1 = Tracklet(track_id=1, shot_id=0, cls=ObjectClass.PLAYER, team=Team.TEAM_A, jersey_number=10, jersey_number_conf=0.9)
+    t2 = Tracklet(track_id=2, shot_id=0, cls=ObjectClass.PLAYER, team=Team.TEAM_A, jersey_number=10, jersey_number_conf=0.9)
+    t3 = Tracklet(track_id=3, shot_id=0, cls=ObjectClass.PLAYER, team=Team.TEAM_A, jersey_number=7, jersey_number_conf=0.9)
+    for f in range(0, 10):
+        t1.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=100 + f * 3, y1=200, x2=140 + f * 3, y2=300))
+    for f in range(20, 30):
+        t2.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=155 + (f - 20) * 3, y1=200, x2=195 + (f - 20) * 3, y2=300))
+        t3.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=155 + (f - 20) * 3, y1=200, x2=195 + (f - 20) * 3, y2=300))
+
+    emb = np.ones(384, dtype=np.float32)
+    emb /= np.linalg.norm(emb)
+    stitched, mapping = stitch_tracklets(
+        {1: t1, 2: t2, 3: t3},
+        {1: emb, 2: emb, 3: emb},
+        max_gap_frames=30,
+        similarity_thresh=0.84,
+    )
+    # t1 merges with t2 (matching jersey #10), NEVER with t3 (conflicting jersey #7)
+    assert mapping[1] == mapping[2]
+    assert mapping[3] != mapping[1]
+
+
+def test_option4_hybrid_goal_verifier_parsing_and_kickoff_reset():
+    from ai_engine.stage6_event_detection.goal_verifier import _parse_score_text, has_kickoff_reset
+
+    assert _parse_score_text("0-0") == (0, 0)
+    assert _parse_score_text("40-0") == (0, 0)
+    assert _parse_score_text("1:0") == (1, 0)
+    assert _parse_score_text("1-05") == (1, 0)
+    assert _parse_score_text("2-1") == (2, 1)
+    assert _parse_score_text("invalid") is None
+
+    # Kickoff reset: ball at center spot, Team A in negative half, Team B in positive half
+    ball = [BallTrajectoryPoint(frame_idx=500, x_m=0.5, y_m=-0.4, interpolated=False)]
+    ids = []
+    for k in range(3):
+        ia = MasterIdentity(master_id=k + 1, team=Team.TEAM_A, reid_embedding=[0.0] * 384)
+        ia.trajectory[500] = PitchPoint(x_m=-10.0 - k * 5.0, y_m=0.0)
+        ib = MasterIdentity(master_id=k + 10, team=Team.TEAM_B, reid_embedding=[0.0] * 384)
+        ib.trajectory[500] = PitchPoint(x_m=10.0 + k * 5.0, y_m=0.0)
+        ids.extend([ia, ib])
+    assert has_kickoff_reset(450, ball, ids, window_frames=100) is True
+
+
