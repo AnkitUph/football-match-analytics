@@ -89,10 +89,22 @@ def perceptual_kit_distance(bgr1: np.ndarray, bgr2: np.ndarray, l_weight: float 
     return lab_dist + 40.0 * chrom_dist + 40.0 * rg_dist + 50.0 * br_dist
 
 
+def is_green_kit_bgr(bgr: np.ndarray | None) -> bool:
+    """Return True if a configured BGR kit color falls in the green hue range."""
+    if bgr is None:
+        return False
+    bgr_u8 = np.clip(bgr, 0, 255).astype(np.uint8).reshape(1, 1, 3)
+    h, s, v = cv2.cvtColor(bgr_u8, cv2.COLOR_BGR2HSV)[0, 0]
+    return bool(33 <= int(h) <= 90 and int(s) >= 35 and int(v) >= 25)
+
+
 def sample_torso_color(crop: np.ndarray, kit_is_green: bool = False) -> np.ndarray | None:
     """
     Samples a tight chest-region crop, dynamically decouples pitch grass pixels using
     HSV hue and saturation isolation, and returns the median BGR color of the jersey fabric.
+    When either team wears a green kit (kit_is_green=True), uses a tighter inner chest
+    patch without stripping green or low-saturation (white) pixels so both green kits
+    and white opponents remain cleanly separable.
     Returns None if the crop is too small or empty.
     """
     if crop is None or crop.size == 0:
@@ -100,6 +112,13 @@ def sample_torso_color(crop: np.ndarray, kit_is_green: bool = False) -> np.ndarr
     h, w = crop.shape[:2]
     if h < 15 or w < 8:
         return None
+
+    if kit_is_green:
+        # Tight inner chest patch avoids pitch grass borders while preserving both
+        # green jersey fabric and achromatic (white/black) opponent kits.
+        tight_torso = crop[int(h * 0.24):int(h * 0.44), int(w * 0.32):int(w * 0.68)]
+        if tight_torso.size >= 12:
+            return np.median(tight_torso.reshape(-1, 3).astype(np.float32), axis=0)
 
     # Use the central torso (20%-46% height, 25%-75% width) to capture jersey fabric
     # while excluding head/neck, shorts, and green pitch grass borders.
@@ -113,11 +132,6 @@ def sample_torso_color(crop: np.ndarray, kit_is_green: bool = False) -> np.ndarr
             # Mask out green pitch grass: Hue in [33, 82], Saturation >= 35, Value >= 25
             is_grass = (hsv_torso[:, :, 0] >= 33) & (hsv_torso[:, :, 0] <= 82) & (hsv_torso[:, :, 1] >= 35) & (hsv_torso[:, :, 2] >= 25)
             kit_pixels = torso[~is_grass]
-            if len(kit_pixels) >= 6:
-                return np.median(kit_pixels.astype(np.float32), axis=0)
-        else:
-            kit = (hsv_torso[:, :, 1] >= 40) & (hsv_torso[:, :, 2] >= 30)
-            kit_pixels = torso[kit]
             if len(kit_pixels) >= 6:
                 return np.median(kit_pixels.astype(np.float32), axis=0)
     except Exception:
@@ -347,10 +361,55 @@ def classify_teams_with_fallback(
     if home_bgr is None or away_bgr is None:
         return blind_fallback()
 
-    return _balanced_margin_partition(
+    result = _balanced_margin_partition(
         track_ids, colors, home_bgr, away_bgr, home_gk_bgr, away_gk_bgr,
         cls_by_track, color_samples_by_track,
     )
+
+    # Domain-Invariant Sanity Guardrail & Self-Healing:
+    # In any 11v11 match, both teams appear on the pitch. If user-provided hex
+    # colors don't match broadcast lighting (e.g., green-and-white stripes under
+    # bright sunlight) and collapse >75% of outfield tracks onto one side, cluster
+    # the actual observed outfield torso colors in Lab space and orient the two
+    # clusters to (home_bgr, away_bgr).
+    outfield_tids = [
+        tid for tid in track_ids
+        if colors.get(tid) is not None
+        and result.get(tid) != Team.REFEREE
+        and not (
+            cls_by_track
+            and getattr(cls_by_track.get(tid), "value", str(cls_by_track.get(tid))).lower() == "goalkeeper"
+        )
+    ]
+    if len(outfield_tids) >= 6:
+        n_a = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_A)
+        n_b = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_B)
+        n_assigned = n_a + n_b
+        imbalanced = (
+            n_assigned == 0
+            or (max(n_a, n_b) / max(n_assigned, 1)) > FALLBACK_IMBALANCE_THRESHOLD
+            or (n_assigned / len(outfield_tids)) < 0.50
+        )
+        if imbalanced:
+            X_lab = np.array([
+                [l[0] * 0.45, l[1], l[2]]
+                for l in (bgr_to_standard_lab(colors[tid]) for tid in outfield_tids)
+            ], dtype=np.float32)
+            km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X_lab)
+            c0_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 0]
+            c1_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 1]
+            if c0_tids and c1_tids:
+                col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
+                col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
+                cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
+                cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
+                c0_is_a = cost_direct <= cost_swap
+                for tid in c0_tids:
+                    result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
+                for tid in c1_tids:
+                    result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
+
+    return result
 
 
 def classify_teams_with_dinov2(

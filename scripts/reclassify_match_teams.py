@@ -16,7 +16,7 @@ django.setup()
 
 from apps.matches.models import Match, MatchFiles, MatchLineup, TrackPlayerIdentification
 from apps.matches.tasks import _hex_to_bgr, compute_pitch_mapping
-from ai_engine.stage3_team_reid.team_classifier import sample_torso_color, classify_teams_with_fallback
+from ai_engine.stage3_team_reid.team_classifier import is_green_kit_bgr, sample_torso_color, classify_teams_with_fallback
 from ai_engine.config import DEFAULT_CONFIG
 from ai_engine.utils.types import Team
 from django.core.files.base import ContentFile
@@ -73,6 +73,7 @@ def fast_reclassify_match(match_id: int, apply: bool = False):
     sorted_frames = sorted(frame_requests.keys())
     print(f"Fast sequential extraction across {len(sorted_frames)} unique video frames for {len(track_dets)} tracks...")
     
+    any_green_kit = is_green_kit_bgr(home_bgr) or is_green_kit_bgr(away_bgr)
     sampled_colors_by_track = defaultdict(list)
     curr_f = 0
     
@@ -95,7 +96,7 @@ def fast_reclassify_match(match_id: int, apply: bool = False):
         h_frame, w_frame = frame.shape[:2]
         for tid, x1, y1, x2, y2 in frame_requests[f_idx]:
             crop = frame[max(0, y1):min(h_frame, y2), max(0, x1):min(w_frame, x2)]
-            col = sample_torso_color(crop)
+            col = sample_torso_color(crop, kit_is_green=any_green_kit)
             if col is not None:
                 sampled_colors_by_track[tid].append(col)
 

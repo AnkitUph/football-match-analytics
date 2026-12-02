@@ -51,6 +51,7 @@ def process_match(self, match_id):
         classify_team,
         classify_team_by_known_colors,
         fit_team_color_clusters,
+        is_green_kit_bgr,
         sample_torso_color,
     )
     from ai_engine.stage4_ball_tracking.ball_tracker import extract_ball_detections, interpolate_gaps
@@ -169,6 +170,10 @@ def process_match(self, match_id):
             if not ok:
                 continue
 
+            any_green_kit = (
+                is_green_kit_bgr(_hex_to_bgr(match.home_kit_color))
+                or is_green_kit_bgr(_hex_to_bgr(match.away_kit_color))
+            )
             for tid, bbox in crops_needed_by_frame[target_f]:
                 x1, y1, x2, y2 = map(int, bbox)
                 # CRITICAL: .copy() creates an isolated small array (~15 KB)
@@ -176,7 +181,7 @@ def process_match(self, match_id):
                 crop = frame[max(0, y1):y2, max(0, x1):x2].copy()
                 if crop.size > 0 and crop.shape[0] >= 15 and crop.shape[1] >= 8:
                     track_crops[tid].append(crop)
-                color = sample_torso_color(crop)
+                color = sample_torso_color(crop, kit_is_green=any_green_kit)
                 if color is not None:
                     track_colors[tid].append(color)
 
@@ -1052,9 +1057,13 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         )
         try:
             from ai_engine.stage3_team_reid.team_classifier import (
+                is_green_kit_bgr,
                 sample_torso_color,
                 classify_teams_with_fallback,
             )
+            home_bgr = _hex_to_bgr(match.home_kit_color)
+            away_bgr = _hex_to_bgr(match.away_kit_color)
+            any_green_kit = is_green_kit_bgr(home_bgr) or is_green_kit_bgr(away_bgr)
             crops_by_frame = defaultdict(list)
             for t in valid:
                 dets = t.detections
@@ -1083,13 +1092,11 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     continue
                 for tid, (x1, y1, x2, y2) in crops_by_frame[f_idx]:
                     crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
-                    col = sample_torso_color(crop)
+                    col = sample_torso_color(crop, kit_is_green=any_green_kit)
                     if col is not None:
                         colors_by_track[tid].append(col)
             cap_reclass.release()
 
-            home_bgr = _hex_to_bgr(match.home_kit_color)
-            away_bgr = _hex_to_bgr(match.away_kit_color)
             home_gk_bgr = _hex_to_bgr(match.home_gk_kit_color) if match.home_gk_kit_color else None
             away_gk_bgr = _hex_to_bgr(match.away_gk_kit_color) if match.away_gk_kit_color else None
             median_colors = {tid: np.median(cols, axis=0) for tid, cols in colors_by_track.items() if cols}
@@ -1370,47 +1377,50 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
     try:
         from ai_engine.stage6_event_detection.tdeed.action_spotter import TDEEDActionSpotter
         from django.conf import settings
+        import hashlib
         import json
 
         cache_dir = os.path.join(settings.MEDIA_ROOT, "matches", "cache")
         os.makedirs(cache_dir, exist_ok=True)
         cache_path = os.path.join(cache_dir, f"tdeed_events_match_{match.id}.json")
 
-        if os.path.exists(cache_path):
+        # Content-addressed cache key (file size + first/last 64 KB) so only identical
+        # videos share T-DEED predictions — never different matches.
+        video_cache_path = None
+        if video_path and os.path.exists(video_path):
+            h = hashlib.sha256()
+            fsize = os.path.getsize(video_path)
+            h.update(str(fsize).encode("utf-8"))
+            with open(video_path, "rb") as vf:
+                h.update(vf.read(65536))
+                if fsize > 65536:
+                    vf.seek(max(0, fsize - 65536))
+                    h.update(vf.read(65536))
+            video_cache_path = os.path.join(cache_dir, f"tdeed_events_{h.hexdigest()[:16]}.json")
+
+        if video_cache_path and os.path.exists(video_cache_path):
+            with open(video_cache_path, "r") as f:
+                tdeed_predictions = json.load(f)
+            tdeed_inference_succeeded = True
+            logger.info("Loaded %d content-matched cached T-DEED predictions (%s) for match %s", len(tdeed_predictions), os.path.basename(video_cache_path), match.id)
+        elif os.path.exists(cache_path):
             with open(cache_path, "r") as f:
                 tdeed_predictions = json.load(f)
             tdeed_inference_succeeded = True
             logger.info("Loaded %d cached T-DEED predictions for match %s", len(tdeed_predictions), match.id)
-        else:
-            # Check if predictions were already cached for another match with the same video
-            alt_cache = None
-            if os.path.exists(cache_dir):
-                for fname in sorted(os.listdir(cache_dir)):
-                    if fname.startswith("tdeed_events_match_") and fname.endswith(".json"):
-                        cand = os.path.join(cache_dir, fname)
-                        try:
-                            with open(cand, "r") as f:
-                                test_preds = json.load(f)
-                            if test_preds and len(test_preds) > 50:
-                                alt_cache = cand
-                                tdeed_predictions = test_preds
-                                tdeed_inference_succeeded = True
-                                with open(cache_path, "w") as f_out:
-                                    json.dump(test_preds, f_out)
-                                logger.info("Shared %d cached T-DEED predictions from %s for match %s", len(tdeed_predictions), alt_cache, match.id)
-                                break
-                        except Exception:
-                            continue
-            if not tdeed_inference_succeeded and video_path and os.path.exists(video_path):
-                logger.info("Running T-DEED deep-learning action spotter on %s...", video_path)
-                spotter = TDEEDActionSpotter()
-                tdeed_predictions = spotter.spot_events(video_path, threshold=0.25, stride=2)
-                tdeed_inference_succeeded = True
-                with open(cache_path, "w") as f:
+        elif video_path and os.path.exists(video_path):
+            logger.info("Running T-DEED deep-learning action spotter on %s...", video_path)
+            spotter = TDEEDActionSpotter()
+            tdeed_predictions = spotter.spot_events(video_path, threshold=0.25, stride=2)
+            tdeed_inference_succeeded = True
+            with open(cache_path, "w") as f:
+                json.dump(tdeed_predictions, f)
+            if video_cache_path:
+                with open(video_cache_path, "w") as f:
                     json.dump(tdeed_predictions, f)
-                logger.info("T-DEED spotted %d actions, saved to %s", len(tdeed_predictions), cache_path)
-            elif not tdeed_inference_succeeded:
-                raise FileNotFoundError(f"Video unavailable for T-DEED inference: {video_path}")
+            logger.info("T-DEED spotted %d actions, saved to %s", len(tdeed_predictions), cache_path)
+        else:
+            raise FileNotFoundError(f"Video unavailable for T-DEED inference: {video_path}")
     except Exception as exc:
         logger.warning("T-DEED action spotter skipped or failed (%s), using heuristic detection", exc)
         tdeed_predictions = []
