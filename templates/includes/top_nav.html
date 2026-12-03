@@ -1,5 +1,6 @@
-<header class="top-nav">
-    <div class="nav-left">
+<!-- Modern Left Sidebar + Clean Top Bar Shell -->
+<aside class="app-sidebar" id="appSidebar" aria-label="Primary Navigation">
+    <div class="sidebar-top">
         <a href="{% url 'dashboard:index' %}" class="nav-brand">
             <div class="nav-logo-badge">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -8,48 +9,97 @@
                 </svg>
             </div>
             <div class="nav-brand-text">
-                <span class="brand-title-main">TACTICAL</span><span class="brand-title-sub">STUDIO</span>
+                <div class="brand-name-row">
+                    <span class="brand-title-main">TACTICAL</span><span class="brand-title-sub">STUDIO</span>
+                </div>
                 <span class="brand-eyebrow">AI Match Intelligence</span>
             </div>
         </a>
+        <button type="button" class="sidebar-close-btn" id="sidebarCloseBtn" aria-label="Close navigation">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+        </button>
+    </div>
+
+    <div class="sidebar-cta-wrap">
+        <a href="{% url 'matches:upload' %}" class="sidebar-upload-cta">
+            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            <span>New Match Analysis</span>
+        </a>
+    </div>
+
+    <nav class="sidebar-nav">
+        <div class="sidebar-section-label">Workspace</div>
+        <a href="{% url 'dashboard:index' %}" class="nav-link {% if active_nav == 'dashboard' %}active{% endif %}">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            </svg>
+            <span>Dashboard</span>
+        </a>
+        <a href="{% url 'matches:upload' %}" class="nav-link {% if active_nav == 'upload' %}active{% endif %}">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+            <span>Upload Match</span>
+        </a>
+        <a href="{% url 'teams:create' %}" class="nav-link {% if active_nav == 'teams' %}active{% endif %}">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+            </svg>
+            <span>Teams & Kits</span>
+        </a>
+        <a href="{% url 'players:list' %}" class="nav-link {% if active_nav == 'players' %}active{% endif %}">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span>Player Roster</span>
+        </a>
+
+        {% if request.user.is_authenticated or user.is_authenticated %}
+        <div class="sidebar-section-label" style="margin-top: 20px;">Account</div>
+        <a href="{% url 'accounts:profile' %}" class="nav-link {% if active_nav == 'profile' %}active{% endif %}">
+            <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+            </svg>
+            <span>Analyst Profile</span>
+        </a>
+        {% endif %}
+    </nav>
+
+    <div class="sidebar-footer">
+        <div class="engine-status-card">
+            <div class="engine-status-head">
+                <span class="pulse-dot"></span>
+                <span>CV Engine Online</span>
+            </div>
+            <p class="engine-status-sub">OpenVINO Intel GPU · 7-Stage Pipeline</p>
+        </div>
+    </div>
+</aside>
+
+<div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+<header class="top-nav">
+    <div class="nav-left">
+        <button type="button" class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Open navigation">
+            <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+        </button>
 
         {% if back_url %}
             <a href="{{ back_url }}" class="nav-back">
-                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
                 </svg>
                 <span>{{ back_label|default:"Back" }}</span>
             </a>
-        {% else %}
-            <nav class="nav-links">
-                <a href="{% url 'dashboard:index' %}" class="nav-link {% if active_nav == 'dashboard' %}active{% endif %}">
-                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
-                        <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
-                        <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
-                        <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
-                    </svg>
-                    Dashboard
-                </a>
-                <a href="{% url 'matches:upload' %}" class="nav-link {% if active_nav == 'upload' %}active{% endif %}">
-                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
-                    </svg>
-                    Upload Match
-                </a>
-                <a href="{% url 'teams:create' %}" class="nav-link {% if active_nav == 'teams' %}active{% endif %}">
-                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                    </svg>
-                    Teams
-                </a>
-                <a href="{% url 'players:list' %}" class="nav-link {% if active_nav == 'players' %}active{% endif %}">
-                    <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                    </svg>
-                    Players
-                </a>
-            </nav>
         {% endif %}
     </div>
 
@@ -64,7 +114,7 @@
             <div class="user-nav-group">
                 <a href="{% url 'accounts:profile' %}" class="user-profile-btn {% if active_nav == 'profile' %}active{% endif %}" title="View Analyst Profile">
                     {% if curr_user.profile_picture %}
-                        <img src="{{ curr_user.profile_picture.url }}" alt="{{ curr_user.username }}" class="user-avatar-img" width="32" height="32" style="width:32px; height:32px; max-width:32px; max-height:32px; border-radius:8px; object-fit:cover; display:block; flex-shrink:0;">
+                        <img src="{{ curr_user.profile_picture.url }}" alt="{{ curr_user.username }}" class="user-avatar-img" width="32" height="32" style="width:32px; height:32px; max-width:32px; max-height:32px; border-radius:9px; object-fit:cover; display:block; flex-shrink:0;">
                     {% else %}
                         <div class="user-avatar-mini">
                             {{ curr_user.username|slice:":1"|upper }}
@@ -76,7 +126,7 @@
                     </div>
                 </a>
                 <a href="{% url 'accounts:logout' %}" class="nav-logout-btn" title="Sign Out">
-                    <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg width="17" height="17" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                     </svg>
                 </a>
@@ -90,3 +140,24 @@
         {% endif %}
     </div>
 </header>
+
+<script>
+(function() {
+    var openBtn = document.getElementById('mobileMenuBtn');
+    var closeBtn = document.getElementById('sidebarCloseBtn');
+    var sidebar = document.getElementById('appSidebar');
+    var backdrop = document.getElementById('sidebarBackdrop');
+    if (!sidebar) return;
+    function openMenu() {
+        sidebar.classList.add('open');
+        if (backdrop) backdrop.classList.add('open');
+    }
+    function closeMenu() {
+        sidebar.classList.remove('open');
+        if (backdrop) backdrop.classList.remove('open');
+    }
+    if (openBtn) openBtn.addEventListener('click', openMenu);
+    if (closeBtn) closeBtn.addEventListener('click', closeMenu);
+    if (backdrop) backdrop.addEventListener('click', closeMenu);
+})();
+</script>

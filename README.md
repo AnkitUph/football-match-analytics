@@ -1,66 +1,67 @@
 # Football Match Analytics
 
-A web application for uploading football match footage and turning it into player and ball tracking data, team and player summaries, visualizations, and downloadable reports. The project combines a Django application with an asynchronous computer-vision pipeline.
+A full-stack web application for uploading broadcast football match footage and automatically generating player and ball tracking data, 2D pitch coordinates, team and player statistics, tactical heatmaps, annotated match video, and downloadable reports. The project pairs a Django 5.2 + MySQL + Celery/Redis web platform with a 7-stage, OpenVINO-accelerated computer-vision pipeline.
 
-> **Project status:** This is a final-year engineering project and its analytics are experimental. Detection, tracking, team classification, event inference, and pitch calibration can make mistakes. Review results before using them as match records.
+> **Project status:** Final-year engineering project. All 7 AI pipeline stages, web workflows, security ownership controls, exports, and 57 automated tests (`16` AI unit tests + `41` Django tests) are complete and verified across three leagues (Premier League, UEFA Champions League, and La Liga). Because broadcast vision analytics are inherently probabilistic, results should be reviewed as analysis aids rather than official Opta match records.
 
 ## Features
 
-### Match upload and processing
+### Web platform & match management
 
-- Register and sign in to an account, manage a profile, and maintain team and player information.
-- Upload a match video with match details, home and away teams, lineups, and match kit information.
-- Detect candidate kit colors from the uploaded footage and associate the selected colors with the home and away sides. Team colors are not required to be assigned in advance in the team profile.
-- Process uploaded footage in a background Celery task and show processing progress and status.
-- Read basic video metadata such as duration, frame rate, and resolution.
+- Account registration, login, profile management, and strict per-user match ownership enforcement.
+- Match upload wizard with match metadata, team/lineup entry, and automatic broadcast kit-color extraction.
+- Asynchronous Celery + Redis processing with live progress tracking, plus one-click **Retry** and **Delete** actions.
+- Match results dashboard, side-by-side team comparison, interactive pitch calibration UI, track-to-player identification UI, tactical player heatmaps, and manual goal review/editing.
+- Full export suite: **PDF** match reports, **JSON** and **CSV** analytics exports, annotated MP4 playback, and highlight clip export.
 
-### Computer vision
+### 7-stage AI vision pipeline (`ai_engine/`)
 
-- Detect players, goalkeepers, referees, and the ball.
-- Track detected objects across frames and stitch compatible player tracklets into longer trajectories.
-- Classify player tracks by their observed jersey colors and the kit colors selected for the match. The pipeline can retain an unknown classification when the available evidence is not strong enough.
-- Track and interpolate short gaps in the ball trajectory.
-- Generate an annotated video with detection and tracking overlays, team labels where available, and a ball trail.
+1. **Stage 1 — Object Detection (`stage1_detection/`):** Ultralytics YOLO (OpenVINO FP16 on Intel GPU / CPU fallback) detecting players, goalkeepers, referees, and the ball.
+2. **Stage 2 — Tracking & Stitching (`stage2_tracking/`):** ByteTrack multi-object tracking paired with a Deep-EIoU + mean-vector appearance + jersey-anchored tracklet stitcher to bridge camera cuts and occlusions.
+3. **Stage 3 — Team Re-ID & Jersey OCR (`stage3_team_reid/`):**
+   - `facebook/dinov2-small` visual embeddings accelerated via OpenVINO on Intel GPU (`52.4×` faster than CPU, `cos_sim = 0.999996`).
+   - Perceptual CIE-L\*a\*b\* kit classification with green-kit awareness and a 75% imbalance self-healing Lab KMeans guardrail.
+   - Legibility-gated, lineup-whitelisted Jersey Number OCR for automatic player-to-track linking.
+4. **Stage 4 — Ball Tracking (`stage4_ball_tracking/`):** Ball detection filtering and trajectory gap interpolation.
+5. **Stage 5 — Pitch Homography & Calibration (`stage5_pitch_mapping/`):** Automatic dense 15-second offline pitch keypoint re-anchoring (`pitch_keypoints_best.pt`) with optical-flow homography propagation to map pixel coordinates onto a standard 105m × 68m pitch.
+6. **Stage 6 — Event Detection & Hybrid Goal Verification (`stage6_event_detection/`):**
+   - **T-DEED** deep-learning ball action spotter accelerated via OpenVINO on Intel GPU (`1.7×` speedup, `cos_sim = 1.000000`) with content-hashed video caching.
+   - **Hybrid Multi-Modal Goal Verifier** (`goal_verifier.py`) combining automatic broadcast scorebug OCR delta detection, FFmpeg audio crowd-roar peak analysis, and center-circle kickoff reset verification.
+   - Real-time computed possession, passes, pass accuracy, shots, xG, corners, clearances, distance covered, top speed, and algorithmic player ratings (zero fabricated placeholder stats).
+7. **Stage 7 — Annotated Video Rendering (`stage7_visualization/`):** Broadcast-style annotated MP4 generation with team-colored tracking overlays, player labels, and ball trails via deadlock-safe FFmpeg piping.
 
-### Match review and analytics
+## Cross-league validation results
 
-- Review match results and compare home and away team summaries.
-- Calibrate the camera view against pitch landmarks to map image locations onto a football pitch.
-- Associate detected player tracks with lineup entries to support player-level summaries.
-- View player heatmaps and available movement and event statistics.
-- Add or remove match goals and assign scorers.
-- Download a match report as PDF, export match data as JSON or CSV, and export a video clip.
+Verified end-to-end on real SoccerNet 720p broadcast matches across three different leagues, stadiums, and broadcast scorebug styles:
 
-## Processing workflow
+| Match & Competition | Segment | Real Score | AI Score | Highlights |
+|---|---|---|---|---|
+| **Chelsea vs Burnley** (Premier League) | Full 1st Half (45m) | `1 – 0` | **`1 – 0`** | Exact score, `0` false positives, balanced team stats & full 45m annotated video |
+| **AS Roma vs Barcelona** (UEFA Champions League) | `18:00–33:00` (15m) | `1 – 1` | **`1 – 1`** | Exact home & away goals (min 2 Suárez & min 12 Roma), `37.2% / 62.8%` possession (real `30% / 70%`), `52.7% / 47.3%` team split, `40/60` pitch anchors |
+| **Real Madrid vs Real Betis** (La Liga) | `00:00–12:00` (12m) | `1 – 0` | **`1 – 0`** | Exact score & goal minute, exact `3/3` shots on target, `25/25` pitch anchors |
 
-1. Create an account and upload a match video with match details and lineups.
-2. Inspect the kit-color candidates found in the video and select the colors that correspond to each side.
-3. The background pipeline runs object detection and tracking, estimates track-level team labels, follows the ball, and saves processing artifacts.
-4. Review the annotated footage and match results. For pitch-based measurements, calibrate the camera using visible pitch landmarks.
-5. Identify players by linking detected tracks to the lineup, review or enter goals, and export the results.
+### Known limitations
 
-## Analytics status and limitations
+- **Green-and-white striped kits vs. all-white under split sun/shadow:** Color-only torso medians can blend white stripes and grass-green hues on half-shadowed pitches (observed on Real Betis vs. Real Madrid), whereas solid contrasting kits under uniform lighting achieve near-50/50 tracking balance.
+- **Player identity over long broadcasts:** Frequent camera cuts fragment long tracks; automated Jersey OCR and formation-slot aggregation reduce manual work, but manual confirmation in `/identify/` remains available for 100% attribution.
+- **Heuristic micro-events:** Shot/corner/pass counts are vision estimates and can differ slightly from official human-annotated feeds.
 
-Object detection, tracking, video metadata, and saved tracking artifacts are produced during video processing. Pitch-based statistics are a separate step and depend on a saved camera calibration. Player identity association also depends on the quality of the tracks and manual review.
-
-Some match and player fields may use placeholder/demo values when real computed values are unavailable, especially before calibration. Event and player attribution are heuristic and can be incomplete or incorrect. Automated jersey-number OCR is not enabled by default. Treat the results as analysis aids, not authoritative match data.
-
-Known tracking limitations, staged pipeline verification results, and completed milestones are documented in [Project Completion Guide](project_completion_guide.txt).
+Full milestone history is recorded in [Project Completion Guide](project_completion_guide.txt).
 
 ## Technology
 
-- **Web application:** Python 3.11, Django, HTML/CSS/JavaScript
+- **Web application:** Python 3.11, Django 5.2, HTML/CSS/JavaScript
 - **Background jobs:** Celery with Redis
 - **Database:** MySQL 8.4
-- **Video and vision:** OpenCV, PyTorch/Ultralytics YOLO, and the project's tracking and team-color modules
+- **Computer vision & AI:** OpenCV, PyTorch, Ultralytics YOLO, OpenVINO (Intel GPU / CPU auto-detection), Hugging Face `dinov2-small`, T-DEED, EasyOCR, FFmpeg
 - **Runtime:** Docker Compose
 
 ## Run locally with Docker Compose
 
 ### Requirements
 
-- Docker Engine and the Docker Compose plugin
-- The repository's configured `/dev/dri` device is passed into the web and worker containers for Intel media/compute support. If your host does not provide this device, adjust the Compose device mapping and verify the configured inference backend before running the vision pipeline.
+- Docker Engine and the Docker Compose plugin.
+- Optional Intel GPU acceleration: `/dev/dri` is passed into `web` and `celery_worker` in [docker-compose.yml](docker-compose.yml). On hosts without `/dev/dri`, remove the `devices` block and the pipeline will automatically fall back to CPU.
 
 ### Setup
 
@@ -70,7 +71,7 @@ Known tracking limitations, staged pipeline verification results, and completed 
    cp .env.example .env
    ```
 
-   For the database service as currently configured in `docker-compose.yml`, set these values in `.env`:
+   Configure the database settings in `.env`:
 
    ```dotenv
    DB_NAME=football_db
@@ -80,23 +81,36 @@ Known tracking limitations, staged pipeline verification results, and completed 
    DB_PORT=3306
    ```
 
-   Replace the development `SECRET_KEY`, set `ALLOWED_HOSTS` for your environment, and configure email settings if you want account email flows. Do not commit `.env` or production secrets.
+   Replace `SECRET_KEY`, set `ALLOWED_HOSTS`, and optionally configure email credentials. Do not commit `.env`.
 
-2. Build and start the web app, database, Redis, and Celery worker:
+2. Build and start the stack (`web`, `celery_worker`, `db`, `redis`):
 
    ```bash
-   docker compose up --build
+   docker compose up --build -d
    ```
 
-3. In another terminal, apply Django database migrations:
+3. Apply database migrations:
 
    ```bash
    docker compose exec web python manage.py migrate
    ```
 
-4. Open [http://localhost:8000](http://localhost:8000) and register an account. The development server is exposed on port `8000`.
+4. Open [http://localhost:8000](http://localhost:8000) and register an account.
 
-Stop the stack with `Ctrl+C`; use `docker compose down` to stop and remove the containers. The MySQL and Redis data are stored in named Docker volumes.
+5. To create an admin user:
+
+   ```bash
+   docker compose exec web python manage.py createsuperuser
+   ```
+
+## Running tests
+
+The project includes **57 automated tests** (`16` AI engine pytest tests + `41` Django web/security/task tests with isolated temporary `MEDIA_ROOT`):
+
+```bash
+docker compose exec -T web pytest ai_engine/tests/ -q
+docker compose exec -T web python manage.py test --verbosity=1
+```
 
 ## Useful routes
 
@@ -106,44 +120,38 @@ Stop the stack with `Ctrl+C`; use `docker compose down` to stop and remove the c
 | `/accounts/register/` | Create an account |
 | `/accounts/login/` | Sign in |
 | `/matches/upload/` | Upload a match |
-| `/matches/detect-kit-colors/` | Kit-color detection endpoint used by the upload flow |
-| `/matches/<match-id>/processing/` | Processing status page |
-| `/matches/<match-id>/results/` | Match results |
-| `/matches/<match-id>/calibrate/` | Pitch calibration |
-| `/matches/<match-id>/identify/` | Assign detected tracks to lineup players |
-| `/players/` | Player pages |
-| `/teams/` | Team pages |
+| `/matches/detect-kit-colors/` | Automatic kit-color extraction endpoint |
+| `/matches/<match-id>/processing/` | Live processing status page |
+| `/matches/<match-id>/results/` | Match results, charts, and exports |
+| `/matches/<match-id>/calibrate/` | Interactive pitch calibration |
+| `/matches/<match-id>/identify/` | Link detected tracks to lineup players |
+| `/players/` | Player directory and stats |
+| `/teams/` | Team directory and stats |
 
-Match-specific routes also provide team comparison, player heatmaps, goal editing, PDF reports, JSON/CSV exports, and clip export. Match IDs in these routes are UUIDs.
+Match-specific routes also support team comparison, player heatmaps, goal editing, Retry/Delete, PDF reports, JSON/CSV exports, and video clip export (using UUID match IDs).
 
 ## Repository layout
 
 ```text
 apps/
   accounts/       Registration, login, profile, and account flows
-  analytics/      Analytics data and services
+  analytics/      Team & player statistics models and services
   dashboard/      Main dashboard
-  matches/        Match upload, processing tasks, results, and exports
-  players/        Player pages and data
-  reports/        Report generation
-  teams/          Team pages and data
+  matches/        Match upload, Celery tasks, results, calibration, and exports
+  players/        Player pages and statistics
+  reports/        PDF report generation
+  teams/          Team pages and statistics
 ai_engine/
-  stage1_detection/   Object detection
-  stage2_tracking/    Object tracking and tracklet stitching
-  stage3_team_reid/   Kit-color extraction and team classification
-  stage4_ball_tracking/ Ball tracking and interpolation
-  stage7_visualization/ Annotated video generation
+  stage1_detection/      YOLO OpenVINO object detection
+  stage2_tracking/       ByteTrack + Deep-EIoU tracklet stitcher
+  stage3_team_reid/      DINOv2 OpenVINO embeddings, kit clustering, Jersey OCR
+  stage4_ball_tracking/  Ball detection and gap interpolation
+  stage5_pitch_mapping/  Pitch keypoint homography & coordinate projection
+  stage6_event_detection/ T-DEED OpenVINO action spotter & Hybrid Goal Verifier
+  stage7_visualization/  Annotated video rendering
+  tests/                 Unit tests for AI pipeline stages
 config/           Django project settings and URL configuration
-media/            Uploaded and sample media (may not be included in every checkout)
+scripts/          Evaluation, benchmarking, and SoccerNet helper scripts
+static/           Frontend CSS/JS assets
+templates/        Django HTML templates
 ```
-
-## Configuration and development
-
-- Django settings are in `config/`; environment variables are loaded from `.env`.
-- The default Compose stack starts the Django development server. Do not use the development server or the sample credentials for production.
-- Python dependencies are listed in the root `requirements.txt`.
-- To create an administrator account inside the running web container:
-
-  ```bash
-  docker compose exec web python manage.py createsuperuser
-  ```

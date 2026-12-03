@@ -256,10 +256,10 @@ body.auth-page .auth-container {
 .input-wrapper input[type="password"] {
     width: 100%;
     padding: 13px 14px 13px 44px !important;
-    background: rgba(11, 16, 20, 0.6);
-    border: 1px solid var(--border-glass);
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
     border-radius: 11px;
-    color: var(--text-main);
+    color: #0f172a;
     font-size: 14px;
     outline: none;
     transition: var(--transition-smooth);
@@ -274,8 +274,8 @@ body.auth-page .auth-container {
 .input-wrapper input:focus,
 .input-wrapper .form-input:focus {
     border-color: var(--pitch-emerald);
-    background: rgba(15, 22, 28, 0.85);
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
+    background: #ffffff;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
 }
 
 .form-input:focus ~ .input-icon, .input-field:focus ~ .input-icon,
@@ -720,7 +720,7 @@ img.profile-avatar {
     align-items: center;
     justify-content: space-between;
     padding: 12px 16px;
-    background: rgba(15, 23, 42, 0.5);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: 10px;
     color: var(--text-main);
@@ -784,7 +784,7 @@ img.profile-avatar {
     border-radius: 12px;
     padding: 24px;
     text-align: center;
-    background: rgba(11, 16, 20, 0.4);
+    background: #f8fafc;
     cursor: pointer;
     transition: var(--transition-smooth);
 }

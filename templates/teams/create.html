@@ -5,17 +5,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Manage Teams — Football Match Analytics Studio</title>
-    <meta name="description" content="Add and manage football teams. Teams added here are available when uploading match footage.">
+    <meta name="description" content="Add, view, and edit football teams. Teams managed here are available when uploading match footage.">
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static 'css/teams.css' %}">
+    <link rel="stylesheet" href="{% static 'css/teams.css' %}?v=3.0">
 </head>
 <body>
     {% include "includes/top_nav.html" with active_nav="teams" %}
 
     <div class="teams-container">
         <p class="page-eyebrow">Team Management</p>
-        <h1 class="page-title">Manage Teams</h1>
-        <p class="page-subtitle">Add teams here once, then pick them from a dropdown when uploading matches.</p>
+        <h1 class="page-title">Teams &amp; Kit Library</h1>
+        <p class="page-subtitle">Add new clubs or click Edit on any existing team to view and update its details, stadium, coach, and kit colors.</p>
 
         {% if messages %}
         <ul class="messages">
@@ -26,26 +26,38 @@
         {% endif %}
 
         <div class="cards-grid">
-            <div class="glass-card">
-                <h2 class="card-title">➕ Add a Team</h2>
-                <form method="post" enctype="multipart/form-data" action="{% url 'teams:create' %}">
+            <div class="glass-card {% if editing_team %}editing-card{% endif %}">
+                <div class="card-header">
+                    <h2 class="card-title" style="margin:0; padding:0; border:none;">
+                        {% if editing_team %}
+                            ✏️ Edit Team — {{ editing_team.name }}
+                        {% else %}
+                            ➕ Add a Team
+                        {% endif %}
+                    </h2>
+                    {% if editing_team %}
+                        <a href="{% url 'teams:create' %}" class="btn btn-secondary btn-sm">Cancel</a>
+                    {% endif %}
+                </div>
+
+                <form method="post" enctype="multipart/form-data" action="{% if editing_team %}{% url 'teams:edit' editing_team.public_id %}{% else %}{% url 'teams:create' %}{% endif %}">
                     {% csrf_token %}
 
                     <div class="form-group">
                         <label class="form-label" for="name">Team Name</label>
-                        <input type="text" id="name" name="name" required placeholder="e.g. Manchester United">
+                        <input type="text" id="name" name="name" required placeholder="e.g. Manchester United" value="{{ editing_team.name|default:'' }}">
                     </div>
 
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="short_name">Short Name</label>
-                            <input type="text" id="short_name" name="short_name" maxlength="10" placeholder="e.g. MUFC" required>
+                            <input type="text" id="short_name" name="short_name" maxlength="10" placeholder="e.g. MUFC" required value="{{ editing_team.short_name|default:'' }}">
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="team_type">Type</label>
                             <select id="team_type" name="team_type">
                                 {% for value, label in team_types %}
-                                    <option value="{{ value }}">{{ label }}</option>
+                                    <option value="{{ value }}" {% if editing_team and editing_team.team_type == value %}selected{% endif %}>{{ label }}</option>
                                 {% endfor %}
                             </select>
                         </div>
@@ -54,31 +66,50 @@
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="country">Country</label>
-                            <input type="text" id="country" name="country" placeholder="e.g. England">
+                            <input type="text" id="country" name="country" placeholder="e.g. England" value="{{ editing_team.country|default:'' }}">
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="league">League</label>
-                            <input type="text" id="league" name="league" placeholder="Optional">
+                            <input type="text" id="league" name="league" placeholder="e.g. Premier League" value="{{ editing_team.league|default:'' }}">
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="stadium">Stadium</label>
+                            <input type="text" id="stadium" name="stadium" placeholder="e.g. Old Trafford" value="{{ editing_team.stadium|default:'' }}">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="coach">Manager / Coach</label>
+                            <input type="text" id="coach" name="coach" placeholder="Optional" value="{{ editing_team.coach|default:'' }}">
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="founded_year">Founded Year</label>
+                            <input type="number" id="founded_year" name="founded_year" min="1800" max="2100" placeholder="e.g. 1878" value="{{ editing_team.founded_year|default:'' }}">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="logo">Logo {% if editing_team and editing_team.logo %}(Replace){% endif %}</label>
+                            <input type="file" id="logo" name="logo" accept="image/*">
                         </div>
                     </div>
 
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="primary_color">Primary Color</label>
-                            <input type="color" id="primary_color" name="primary_color" value="#3D8B5F" required>
+                            <input type="color" id="primary_color" name="primary_color" value="{{ editing_team.primary_color|default:'#059669' }}" required>
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="secondary_color">Secondary Color</label>
-                            <input type="color" id="secondary_color" name="secondary_color" value="#FFFFFF">
+                            <input type="color" id="secondary_color" name="secondary_color" value="{{ editing_team.secondary_color|default:'#FFFFFF' }}">
                         </div>
                     </div>
 
-                    <div class="form-group">
-                        <label class="form-label" for="logo">Logo</label>
-                        <input type="file" id="logo" name="logo" accept="image/*">
-                    </div>
-
-                    <button type="submit" class="btn-submit">Add Team</button>
+                    <button type="submit" class="btn-submit">
+                        {% if editing_team %}Save Team Changes{% else %}Add Team{% endif %}
+                    </button>
                 </form>
             </div>
 
@@ -87,11 +118,39 @@
                 {% if teams %}
                     <ul class="team-list">
                         {% for team in teams %}
-                            <li class="team-item">
-                                <span class="swatch" style="background-color: {{ team.primary_color|default:'#10b981' }};"></span>
-                                <span class="team-name">{{ team.name }}</span>
-                                <span class="team-short">{{ team.short_name }}</span>
-                                <span class="team-meta">{{ team.country }}</span>
+                            <li class="team-item {% if editing_team and editing_team.pk == team.pk %}active-edit{% endif %}">
+                                <div class="team-item-main">
+                                    {% if team.logo %}
+                                        <img src="{{ team.logo.url }}" alt="{{ team.name }}" class="team-logo-thumb">
+                                    {% else %}
+                                        <div class="swatch-pair">
+                                            <span class="swatch" style="background-color: {{ team.primary_color|default:'#059669' }};"></span>
+                                            {% if team.secondary_color %}
+                                                <span class="swatch swatch-sec" style="background-color: {{ team.secondary_color }};"></span>
+                                            {% endif %}
+                                        </div>
+                                    {% endif %}
+                                    <div class="team-info-col">
+                                        <div class="team-title-row">
+                                            <span class="team-name">{{ team.name }}</span>
+                                            <span class="team-short">{{ team.short_name }}</span>
+                                            <span class="team-type-chip">{{ team.get_team_type_display }}</span>
+                                        </div>
+                                        <div class="team-sub-meta">
+                                            {% if team.country %}<span>{{ team.country }}</span>{% endif %}
+                                            {% if team.league %}<span>· {{ team.league }}</span>{% endif %}
+                                            {% if team.stadium %}<span>· {{ team.stadium }}</span>{% endif %}
+                                            {% if team.coach %}<span>· Coach: {{ team.coach }}</span>{% endif %}
+                                            {% if team.founded_year %}<span>· Est. {{ team.founded_year }}</span>{% endif %}
+                                            {% if not team.country and not team.league and not team.stadium %}
+                                                <span>Click Edit to add club details</span>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                </div>
+                                <a href="{% url 'teams:create' %}?edit={{ team.public_id }}" class="team-edit-btn">
+                                    Edit
+                                </a>
                             </li>
                         {% endfor %}
                     </ul>

@@ -12,7 +12,7 @@
     font-size: 28px;
     font-weight: 700;
     letter-spacing: -0.02em;
-    color: #ffffff;
+    color: #0f172a;
     margin-bottom: 6px;
 }
 
@@ -61,12 +61,12 @@
     border-radius: var(--card-radius);
     padding: 28px 26px;
     margin-bottom: 24px;
-    box-shadow: 0 16px 36px -15px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-glass);
     transition: var(--transition-smooth);
 }
 
 .tactical-card:hover {
-    border-color: rgba(255, 255, 255, 0.12);
+    border-color: #475569;
 }
 
 .card-header-row {
@@ -94,7 +94,7 @@
     font-size: 17px;
     font-weight: 700;
     letter-spacing: -0.01em;
-    color: #ffffff;
+    color: #0f172a;
 }
 
 /* Mode Toggle Tabs */
@@ -110,7 +110,7 @@
     align-items: center;
     gap: 12px;
     border: 1px solid var(--border-glass);
-    background: rgba(10, 14, 18, 0.6);
+    background: #ffffff;
     border-radius: 12px;
     padding: 14px 16px;
     cursor: pointer;
@@ -122,14 +122,14 @@
 
 .mode-toggle label:hover {
     border-color: var(--border-hover);
-    background: rgba(20, 26, 32, 0.7);
+    background: #f8fafc;
     color: var(--text-main);
 }
 
 .mode-toggle label.active {
     border-color: var(--pitch-emerald);
     background: rgba(16, 185, 129, 0.08);
-    color: #ffffff;
+    color: #047857;
     box-shadow: 0 0 16px rgba(16, 185, 129, 0.15) inset;
 }
 
@@ -172,7 +172,7 @@
 
 .form-input, .form-select {
     width: 100%;
-    background: rgba(10, 14, 18, 0.75);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: 10px;
     padding: 11px 14px;
@@ -185,7 +185,7 @@
 
 .form-input:focus, .form-select:focus {
     border-color: var(--pitch-emerald);
-    background: rgba(12, 17, 22, 0.95);
+    background: #f8fafc;
     box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
 }
 
@@ -194,8 +194,8 @@
 }
 
 .form-select option {
-    background: #0f1519;
-    color: #f8fafc;
+    background: #f8fafc;
+    color: #0f172a;
 }
 
 /* Color inputs */
@@ -203,7 +203,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    background: rgba(10, 14, 18, 0.75);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: 10px;
     padding: 5px 10px;
@@ -236,7 +236,7 @@
 /* File Upload Dropzone */
 .video-dropzone {
     border: 2px dashed rgba(16, 185, 129, 0.35);
-    background: rgba(10, 14, 18, 0.55);
+    background: #ffffff;
     border-radius: 14px;
     padding: 36px 20px;
     text-align: center;
@@ -266,7 +266,7 @@
 .dropzone-title {
     font-size: 15px;
     font-weight: 600;
-    color: #ffffff;
+    color: #0f172a;
     margin-bottom: 4px;
 }
 
@@ -305,7 +305,7 @@
     display: none;
     margin-top: 12px;
     padding: 18px;
-    background: rgba(15, 21, 25, 0.9);
+    background: #ffffff;
     border: 1px dashed rgba(16, 185, 129, 0.3);
     border-radius: 12px;
     animation: fadeIn 0.2s ease-out;
@@ -330,7 +330,7 @@
     align-items: center;
     gap: 8px;
     padding: 10px 18px;
-    background: rgba(255, 255, 255, 0.05);
+    background: #f8fafc;
     border: 1px solid var(--border-glass);
     border-radius: 10px;
     color: var(--pitch-cyan);
@@ -346,7 +346,7 @@
 }
 
 #color-swatch-panel {
-    background: rgba(10, 14, 18, 0.85);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: 12px;
     padding: 18px;
@@ -365,7 +365,7 @@ details.lineup-toggle summary {
     font-family: 'Outfit', sans-serif;
     font-size: 16px;
     font-weight: 700;
-    color: #ffffff;
+    color: #0f172a;
     list-style: none;
     padding: 4px 0;
     outline: none;
@@ -413,7 +413,7 @@ details.lineup-toggle[open] .lineup-toggle-icon {
     overflow-y: auto;
     border: 1px solid var(--border-glass);
     border-radius: 10px;
-    background: rgba(10, 14, 18, 0.6);
+    background: #ffffff;
 }
 
 table.lineup-table {
@@ -424,7 +424,7 @@ table.lineup-table {
 table.lineup-table th {
     position: sticky;
     top: 0;
-    background: #0f1519;
+    background: #f8fafc;
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -437,14 +437,14 @@ table.lineup-table th {
 
 table.lineup-table td {
     padding: 5px 6px;
-    border-top: 1px solid rgba(255, 255, 255, 0.04);
+    border-top: 1px solid #e2e8f0;
 }
 
 table.lineup-table input[type="text"], table.lineup-table select {
     width: 100%;
     padding: 7px 8px;
     font-size: 12.5px;
-    background: rgba(15, 21, 25, 0.85);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: 6px;
     color: var(--text-main);
@@ -462,7 +462,7 @@ table.lineup-table input.jersey-input {
 }
 
 table.lineup-table tr.sub-divider td {
-    background: rgba(255, 255, 255, 0.03);
+    background: #f8fafc;
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
