@@ -95,32 +95,60 @@ def _read_score_pill(reader, frame: np.ndarray, roi: tuple[int, int, int, int]) 
     return None
 
 
+def _team_match_tokens(short_name: str, full_name: str = "") -> list[str]:
+    """Return uppercase tokens that can identify a team on any TV scorebug (e.g. FCB or BAYERN)."""
+    generic = {"FC", "CF", "SC", "AS", "AC", "CD", "UD", "RB", "SV", "TSG", "VFB", "VFL", "1.", "DE", "LA", "EL"}
+    tokens = []
+    short = (short_name or "").strip().upper()
+    if len(short) >= 2:
+        tokens.append(short[:3])
+        if len(short) > 3:
+            tokens.append(short)
+    for word in re.findall(r"[A-Za-z0-9]+", (full_name or "").upper()):
+        if len(word) >= 4 and word not in generic:
+            tokens.append(word)
+    # Deduplicate preserving order
+    seen, out = set(), []
+    for t in tokens:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
 def _locate_scorebug_roi(
     cap: cv2.VideoCapture,
     reader,
     total_frames: int,
     home_short: str,
     away_short: str,
+    home_name: str = "",
+    away_name: str = "",
 ) -> tuple[tuple[int, int, int, int], bool] | None:
     """
     Auto-locate the TV scorebug pill ROI (x1, y1, x2, y2) and whether home is on the left.
-    Probes up to 5 frames in top-left and top-right corners.
+    Probes up to 5 frames in top-left and top-right regions and matches either 3-letter
+    abbreviations (CHE/BUR) or full/partial club names (BAYERN/LEVERKUSEN).
     """
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     if h <= 0 or w <= 0:
         return None
 
-    h_tag = (home_short or "").strip().upper()[:3]
-    a_tag = (away_short or "").strip().upper()[:3]
-    if len(h_tag) < 2 or len(a_tag) < 2:
+    h_tokens = _team_match_tokens(home_short, home_name)
+    a_tokens = _team_match_tokens(away_short, away_name)
+    if not h_tokens or not a_tokens:
         return None
 
     corners = [
-        (0, 0, int(w * 0.45), int(h * 0.16)),          # top-left
-        (int(w * 0.55), 0, w, int(h * 0.16)),          # top-right
+        (0, 0, int(w * 0.62), int(h * 0.16)),          # top-left / wide Bundesliga bar
+        (int(w * 0.38), 0, w, int(h * 0.16)),          # top-right
     ]
     probe_fracs = (0.10, 0.25, 0.45, 0.65, 0.80)
+
+    def _matches_any(text: str, tokens: list[str]) -> bool:
+        up = text.upper()
+        return any(tok in up for tok in tokens)
 
     for frac in probe_fracs:
         fidx = min(total_frames - 1, max(0, int(total_frames * frac)))
@@ -136,8 +164,8 @@ def _locate_scorebug_roi(
             except Exception:
                 continue
 
-            h_box = next((b for b, t, c in boxes if c >= 0.4 and h_tag in t.upper()), None)
-            a_box = next((b for b, t, c in boxes if c >= 0.4 and a_tag in t.upper()), None)
+            h_box = next((b for b, t, c in boxes if c >= 0.35 and _matches_any(t, h_tokens)), None)
+            a_box = next((b for b, t, c in boxes if c >= 0.35 and _matches_any(t, a_tokens) and b is not h_box), None)
             if h_box is None or a_box is None:
                 continue
 
@@ -173,6 +201,8 @@ def detect_scoreboard_goal_deltas(
     away_short: str,
     fps: float = 25.0,
     coarse_step_sec: float = 90.0,
+    home_name: str = "",
+    away_name: str = "",
 ) -> tuple[bool, list[dict[str, Any]]]:
     """
     Detects confirmed goal events from broadcast scorebug changes.
@@ -199,7 +229,10 @@ def detect_scoreboard_goal_deltas(
             return False, []
 
         reader = _get_easyocr_reader()
-        located = _locate_scorebug_roi(cap, reader, total_frames, home_short, away_short)
+        located = _locate_scorebug_roi(
+            cap, reader, total_frames, home_short, away_short,
+            home_name=home_name, away_name=away_name,
+        )
         if located is None:
             return False, []
 
@@ -358,6 +391,8 @@ def verify_goals_hybrid(
     identities: list,
     celebration_blocks: list[tuple[int, int]],
     fps: float = 25.0,
+    home_name: str = "",
+    away_name: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     Hybrid Multi-Modal Goal Verification:
@@ -373,7 +408,8 @@ def verify_goals_hybrid(
     """
     roar_frames = extract_audio_roar_peaks(video_path, fps=fps)
     scoreboard_found, deltas = detect_scoreboard_goal_deltas(
-        video_path, home_short=home_short, away_short=away_short, fps=fps
+        video_path, home_short=home_short, away_short=away_short, fps=fps,
+        home_name=home_name, away_name=away_name,
     )
 
     if scoreboard_found:

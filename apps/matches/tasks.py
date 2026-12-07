@@ -2061,6 +2061,8 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             identities=identities,
             celebration_blocks=celebration_blocks,
             fps=25.0,
+            home_name=match.home_team.name,
+            away_name=match.away_team.name,
         )
         logger.info("Hybrid goal verification for match=%s: %s", match.id, goal_verify_info)
     except Exception:
