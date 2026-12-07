@@ -83,24 +83,21 @@ input[type="color"] {
 
 .btn-submit {
     width: 100%;
-    padding: 12px 18px;
-    background: var(--accent-gradient);
+    padding: 11px 18px;
+    background: #2f5bea;
     border: none;
-    border-radius: 11px;
+    border-radius: 9px;
     color: #ffffff;
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
     font-family: inherit;
     transition: var(--transition-smooth);
-    box-shadow: 0 6px 18px rgba(5, 150, 105, 0.25);
     margin-top: 8px;
 }
 
 .btn-submit:hover {
-    background: var(--accent-gradient-hover);
-    transform: translateY(-1px);
-    box-shadow: 0 10px 24px rgba(2, 132, 199, 0.34);
+    background: #2449c8;
 }
 
 /* Team List */
@@ -194,9 +191,9 @@ input[type="color"] {
 }
 
 .team-short {
-    color: #047857;
-    background: #ecfdf5;
-    border: 1px solid #a7f3d0;
+    color: #2f5bea;
+    background: #e8eefe;
+    border: 1px solid #c7d6fa;
     padding: 1px 7px;
     border-radius: 6px;
     font-size: 11px;
@@ -204,8 +201,8 @@ input[type="color"] {
 }
 
 .team-type-chip {
-    color: #475569;
-    background: #e2e8f0;
+    color: #4b5568;
+    background: #eef2f7;
     padding: 1px 7px;
     border-radius: 6px;
     font-size: 10.5px;
@@ -214,28 +211,28 @@ input[type="color"] {
 
 .team-sub-meta {
     font-size: 12px;
-    color: #64748b;
+    color: #6b7588;
     display: flex;
     flex-wrap: wrap;
     gap: 5px;
 }
 
 .team-edit-btn {
-    padding: 6px 13px;
-    border-radius: 8px;
+    padding: 6px 12px;
+    border-radius: 7px;
     font-size: 12.5px;
-    font-weight: 700;
-    color: #0369a1;
-    background: #f0f9ff;
-    border: 1px solid #bae6fd;
+    font-weight: 600;
+    color: #2f5bea;
+    background: #e8eefe;
+    border: 1px solid #c7d6fa;
     text-decoration: none;
     flex-shrink: 0;
     transition: var(--transition-smooth);
 }
 
 .team-edit-btn:hover {
-    background: #0284c7;
-    border-color: #0284c7;
+    background: #2f5bea;
+    border-color: #2f5bea;
     color: #ffffff;
 }
 

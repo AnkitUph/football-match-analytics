@@ -13,12 +13,12 @@
 
     <style>
         :root {
-            --home-color: {{ home_team_color|default:"#10b981" }};
-            --away-color: {{ away_team_color|default:"#06b6d4" }};
+            --home-color: {{ home_team_color|default:"#2f5bea" }};
+            --away-color: {{ away_team_color|default:"#2f5bea" }};
         }
     </style>
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static "css/compare.css" %}">
+    <link rel="stylesheet" href="{% static "css/compare.css" %}?v=4.0">
 </head>
 <body>
     {% url 'matches:results' match.public_id as results_url %}
@@ -574,8 +574,8 @@
         window.COMPARE_STUDIO_CONFIG = {
             allPlayers: {{ all_players_json|safe|default:"[]" }},
             matchPublicId: "{{ match.public_id }}",
-            homeColor: "{{ home_team_color|default:"#10b981" }}",
-            awayColor: "{{ away_team_color|default:"#06b6d4" }}",
+            homeColor: "{{ home_team_color|default:"#2f5bea" }}",
+            awayColor: "{{ away_team_color|default:"#2f5bea" }}",
             homeTeamName: "{{ match.home_team.name|escapejs }}",
             awayTeamName: "{{ match.away_team.name|escapejs }}"
         };

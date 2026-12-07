@@ -7,7 +7,7 @@
     <title>Players — Football Match Analytics Studio</title>
     <meta name="description" content="All players registered across teams in the Football Match Analytics platform.">
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static 'css/teams.css' %}">
+    <link rel="stylesheet" href="{% static 'css/teams.css' %}?v=4.0">
 </head>
 <body>
     {% include "includes/top_nav.html" with active_nav="players" %}
@@ -15,9 +15,9 @@
     <div class="teams-container">
         <p class="page-eyebrow">Roster</p>
         <h1 class="page-title">Players</h1>
-        <p class="page-subtitle">All players across registered teams. Add players via the admin panel.</p>
+        <p class="page-subtitle">All players registered across teams in your workspace.</p>
 
-        <div class="table-card">
+        <div class="table-card" style="margin-top: 20px;">
             {% if players %}
             <table class="player-table">
                 <thead>
@@ -35,7 +35,7 @@
                     <tr>
                         <td><span class="player-num">{{ player.jersey_number }}</span></td>
                         <td>
-                            <a href="{% url 'players:profile' player.id %}" class="player-name" style="text-decoration:none; color:inherit; font-weight:700;">
+                            <a href="{% url 'players:profile' player.id %}" class="player-name" style="text-decoration:none; color:inherit;">
                                 {{ player.name }}
                             </a>
                         </td>
@@ -45,12 +45,12 @@
                             {% if player.is_active %}
                                 <span class="badge badge-emerald">Active</span>
                             {% else %}
-                                <span class="badge" style="background:rgba(100,116,139,0.12); color:var(--text-muted);">Inactive</span>
+                                <span class="badge" style="background:#eef2f7; color:#6b7588;">Inactive</span>
                             {% endif %}
                         </td>
                         <td style="text-align:right;">
-                            <a href="{% url 'players:profile' player.id %}" class="btn-profile-link" style="background:rgba(16,185,129,0.12); color:#10b981; border:1px solid rgba(16,185,129,0.3); padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600; text-decoration:none; display:inline-flex; align-items:center; gap:4px; transition:all 0.15s ease;">
-                                👤 Profile
+                            <a href="{% url 'players:profile' player.id %}" class="team-edit-btn">
+                                View Profile
                             </a>
                         </td>
                     </tr>
@@ -58,10 +58,9 @@
                 </tbody>
             </table>
             {% else %}
-            <div class="empty-state">
-                <div style="font-size: 48px; opacity: 0.2; margin-bottom: 16px;">👤</div>
-                <h3 style="font-family: 'Outfit', sans-serif; font-size: 18px; font-weight: 700; color: var(--text-secondary); margin-bottom: 8px;">No Players Yet</h3>
-                <p style="font-size: 14px; color: var(--text-muted); line-height: 1.6;">No players have been added yet. Add players via the Django admin panel.</p>
+            <div class="empty-state" style="padding: 48px 24px; text-align: center;">
+                <h3 style="font-size: 16px; font-weight: 700; color: #1a2233; margin-bottom: 6px;">No Players Yet</h3>
+                <p style="font-size: 13.5px; color: #6b7588;">No players have been added yet. Add players via the Django admin panel or match upload.</p>
             </div>
             {% endif %}
         </div>

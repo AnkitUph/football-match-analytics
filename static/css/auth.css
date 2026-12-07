@@ -48,7 +48,7 @@ body.auth-page .auth-container {
 .glow-top-left {
     top: -120px;
     left: -120px;
-    background: rgba(16, 185, 129, 0.15);
+    background: rgba(47, 91, 234, 0.14);
 }
 .glow-bottom-right {
     bottom: -120px;
@@ -105,7 +105,7 @@ body.auth-page .auth-container {
     gap: 8px;
     padding: 6px 14px;
     background: rgba(16, 185, 129, 0.1);
-    border: 1px solid rgba(16, 185, 129, 0.25);
+    border: 1px solid rgba(47, 91, 234, 0.24);
     border-radius: 999px;
     color: var(--pitch-emerald);
     font-size: 11px;
@@ -173,9 +173,9 @@ body.auth-page .auth-container {
 }
 
 .alert-box.success {
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.3);
-    color: #6ee7b7;
+    background: rgba(47, 91, 234, 0.10);
+    border: 1px solid rgba(47, 91, 234, 0.28);
+    color: #047857;
 }
 
 .alert-icon {
@@ -203,9 +203,9 @@ body.auth-page .auth-container {
 }
 
 .message-banner.message-success {
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.3);
-    color: #6ee7b7;
+    background: rgba(47, 91, 234, 0.10);
+    border: 1px solid rgba(47, 91, 234, 0.28);
+    color: #047857;
 }
 
 .message-banner.message-info {
@@ -424,9 +424,9 @@ body.auth-page .auth-container {
 }
 
 .match-badge.matched {
-    color: #34d399;
-    background: rgba(16, 185, 129, 0.15);
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    color: #2f5bea;
+    background: rgba(47, 91, 234, 0.14);
+    border: 1px solid rgba(47, 91, 234, 0.28);
 }
 
 .match-badge.mismatched {
@@ -495,7 +495,7 @@ body.auth-page .auth-container {
 }
 
 .auth-link:hover {
-    color: #34d399;
+    color: #2f5bea;
     text-decoration: underline;
 }
 
@@ -510,12 +510,12 @@ body.auth-page .auth-container {
 
 .profile-hero {
     position: relative;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(6, 182, 212, 0.05) 50%, rgba(15, 23, 42, 0.6) 100%);
+    background: #ffffff;
     border: 1px solid var(--border-glass);
     border-radius: var(--card-radius);
     padding: 32px;
     margin-bottom: 28px;
-    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--shadow-sm);
     overflow: hidden;
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
@@ -528,7 +528,7 @@ body.auth-page .auth-container {
     right: -60px;
     width: 240px;
     height: 240px;
-    background: radial-gradient(circle, rgba(16, 185, 129, 0.15) 0%, transparent 70%);
+    background: radial-gradient(circle, rgba(47, 91, 234, 0.14) 0%, transparent 70%);
     pointer-events: none;
 }
 
@@ -605,8 +605,8 @@ img.profile-avatar {
     align-items: center;
     gap: 6px;
     padding: 4px 10px;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    background: rgba(47, 91, 234, 0.10);
+    border: 1px solid rgba(47, 91, 234, 0.28);
     border-radius: 999px;
     color: var(--pitch-emerald);
     font-size: 11px;
@@ -744,7 +744,7 @@ img.profile-avatar {
 
 .action-link-btn:hover {
     background: rgba(16, 185, 129, 0.1);
-    border-color: rgba(16, 185, 129, 0.3);
+    border-color: rgba(47, 91, 234, 0.28);
     color: var(--pitch-emerald);
     transform: translateX(2px);
 }
@@ -836,7 +836,7 @@ img.profile-avatar {
     margin-top: 10px;
     padding: 8px 12px;
     background: rgba(16, 185, 129, 0.1);
-    border: 1px solid rgba(16, 185, 129, 0.25);
+    border: 1px solid rgba(47, 91, 234, 0.24);
     border-radius: 8px;
     font-size: 12px;
     color: var(--pitch-emerald);

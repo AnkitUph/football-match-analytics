@@ -7,7 +7,7 @@
     <title>Pitch Calibration — {{ match.home_team.short_name }} vs {{ match.away_team.short_name }} | Football Analytics Studio</title>
     <meta name="description" content="Manually calibrate pitch keypoints for accurate homography and player tracking statistics.">
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static 'css/calibrate.css' %}">
+    <link rel="stylesheet" href="{% static 'css/calibrate.css' %}?v=4.0">
 </head>
 <body>
     {% url 'matches:results' match.public_id as results_url %}

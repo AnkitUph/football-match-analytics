@@ -18,8 +18,8 @@
 }
 
 .badge-confirmed {
-    background: rgba(16, 185, 129, 0.15);
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    background: rgba(47, 91, 234, 0.15);
+    border: 1px solid rgba(47, 91, 234, 0.3);
     color: var(--pitch-emerald);
 }
 
@@ -155,7 +155,7 @@
 }
 
 .team-pill.home {
-    background: rgba(16, 185, 129, 0.15);
+    background: rgba(47, 91, 234, 0.15);
     color: var(--pitch-emerald);
 }
 
@@ -169,7 +169,7 @@
     width: 100%;
     padding: 9px 12px;
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #1a2233 !important;
     border: 1px solid rgba(255, 255, 255, 0.20) !important;
     border-radius: 8px;
     font-size: 12px;
@@ -189,14 +189,14 @@
 
 .player-card select option {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #1a2233 !important;
     padding: 10px 12px;
     font-size: 13px;
 }
 
 .player-card select:focus {
-    border-color: #10b981 !important;
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+    border-color: #2f5bea !important;
+    box-shadow: 0 0 0 2px rgba(47, 91, 234, 0.25);
 }
 
 /* Actions */

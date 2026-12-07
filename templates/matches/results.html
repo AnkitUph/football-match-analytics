@@ -8,7 +8,7 @@
     <title>{{ match }} — Results | Football Analytics</title>
     {% load static %}
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static "css/results.css" %}">
+    <link rel="stylesheet" href="{% static "css/results.css" %}?v=4.0">
     <style>
         :root {
             --home-comp-color: {{ home_team_color|default:match.home_team.primary_color|default:'#ef4444' }};
@@ -553,7 +553,7 @@
                                     <span class="tele-lbl">Color</span>
                                     <div class="tele-color-group">
                                         <button type="button" class="tele-color-swatch active" data-color="#06b6d4" style="background:#06b6d4;" onclick="setTelestratorColor('#06b6d4')" title="Neon Cyan"></button>
-                                        <button type="button" class="tele-color-swatch" data-color="#10b981" style="background:#10b981;" onclick="setTelestratorColor('#10b981')" title="Emerald Green"></button>
+                                        <button type="button" class="tele-color-swatch" data-color="#2f5bea" style="background:#2f5bea;" onclick="setTelestratorColor('#2f5bea')" title="Emerald Green"></button>
                                         <button type="button" class="tele-color-swatch" data-color="#facc15" style="background:#facc15;" onclick="setTelestratorColor('#facc15')" title="Radiant Yellow"></button>
                                         <button type="button" class="tele-color-swatch" data-color="#ef4444" style="background:#ef4444;" onclick="setTelestratorColor('#ef4444')" title="Crimson"></button>
                                         <button type="button" class="tele-color-swatch" data-color="#ffffff" style="background:#ffffff;" onclick="setTelestratorColor('#ffffff')" title="White"></button>
@@ -891,7 +891,7 @@
                         {% if is_uploader %}
                         <a href="{% url 'matches:identify_players' match.public_id %}"
                             title="Optional: Review or adjust AI player-to-tracklet assignments"
-                            style="font-size:12px; font-weight:600; color:#10b981; text-decoration:none; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.3); padding:5px 12px; border-radius:6px;">
+                            style="font-size:12px; font-weight:600; color:#2f5bea; text-decoration:none; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.3); padding:5px 12px; border-radius:6px;">
                             ⚙️ Review Player Mapping (Optional)
                         </a>
                         {% endif %}
@@ -1204,7 +1204,7 @@
                     <div class="card-panel">
                         <div class="card-panel-header">
                             <h3>
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981"
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2f5bea"
                                     stroke-width="2">
                                     <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
                                 </svg>
@@ -1256,7 +1256,7 @@
                 <div class="heatmaps-section">
                     <div class="card-panel-header">
                         <h3>
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981"
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2f5bea"
                                 stroke-width="2">
                                 <circle cx="12" cy="12" r="10"></circle>
                                 <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
@@ -1315,7 +1315,7 @@
                     <div style="text-align: center;">
                         <div class="score-huge">{{ match.home_score }} - {{ match.away_score }}</div>
                         <div
-                            style="font-size: 11px; color: #10b981; font-weight: 700; margin-top: 4px; text-transform: uppercase;">
+                            style="font-size: 11px; color: #2f5bea; font-weight: 700; margin-top: 4px; text-transform: uppercase;">
                             Full Time Match Result</div>
                     </div>
 
@@ -1371,7 +1371,7 @@
                     <div class="card-panel">
                         <div class="card-panel-header">
                             <h3>
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981"
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2f5bea"
                                     stroke-width="2">
                                     <circle cx="12" cy="12" r="10"></circle>
                                     <polyline points="12 6 12 12 14 14"></polyline>
@@ -1525,7 +1525,7 @@
                 </div>
                 <div style="display:flex; flex-direction:column; gap:8px; margin-top:16px; border-top:1px solid #f0f0f0; padding-top:14px;">
                     <button type="button" id="modal-compare-btn" onclick="comparePlayerFromModal()"
-                        style="width:100%; background: linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(6, 182, 212, 0.2)); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); padding: 10px 16px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: all 0.2s;">
+                        style="width:100%; background: linear-gradient(135deg, rgba(47, 91, 234, 0.2), rgba(6, 182, 212, 0.2)); color: #2f5bea; border: 1px solid rgba(47, 91, 234, 0.4); padding: 10px 16px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: all 0.2s;">
                         <span>⚔️ Compare this Player in Head-to-Head</span>
                     </button>
                     <a href="#" id="modal-player-profile-link" target="_blank"
@@ -1545,7 +1545,7 @@
                 <div style="display:flex; align-items:center; gap:10px;">
                     <span style="font-size:22px;">✂️</span>
                     <div>
-                        <div style="margin:0; font-size:16px; font-weight:700; color:#10b981;">Tactical Clip Studio</div>
+                        <div style="margin:0; font-size:16px; font-weight:700; color:#2f5bea;">Tactical Clip Studio</div>
                         <div style="margin:0; font-size:12px; color:#64748b;">Export high-definition MP4 tactical video clips from this match</div>
                     </div>
                 </div>

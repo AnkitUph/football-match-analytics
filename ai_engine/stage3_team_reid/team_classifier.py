@@ -330,6 +330,7 @@ def classify_teams_with_fallback(
     away_gk_bgr: np.ndarray | None = None,
     cls_by_track: dict[int, any] | None = None,
     color_samples_by_track: dict[int, list[np.ndarray]] | None = None,
+    embeddings: dict[int, np.ndarray] | None = None,
 ) -> dict[int, Team]:
     """
     Primary entry point for Stage 3 team classification via perceptual color.
@@ -391,23 +392,60 @@ def classify_teams_with_fallback(
             or (n_assigned / len(outfield_tids)) < 0.50
         )
         if imbalanced:
-            X_lab = np.array([
-                [l[0] * 0.45, l[1], l[2]]
-                for l in (bgr_to_standard_lab(colors[tid]) for tid in outfield_tids)
-            ], dtype=np.float32)
-            km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X_lab)
-            c0_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 0]
-            c1_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 1]
-            if c0_tids and c1_tids:
-                col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
-                col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
-                cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
-                cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
-                c0_is_a = cost_direct <= cost_swap
-                for tid in c0_tids:
-                    result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
-                for tid in c1_tids:
-                    result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
+            # Prefer shadow- & stripe-invariant DINOv2 384-d embeddings when available
+            emb_tids = [
+                tid for tid in outfield_tids
+                if embeddings and embeddings.get(tid) is not None
+            ]
+            used_dinov2 = False
+            if len(emb_tids) >= 6:
+                X_emb = np.array([embeddings[tid] for tid in emb_tids], dtype=np.float32)
+                norms = np.linalg.norm(X_emb, axis=1, keepdims=True)
+                norms[norms == 0] = 1.0
+                X_emb = X_emb / norms
+                km = KMeans(n_clusters=2, n_init=10, random_state=42).fit(X_emb)
+                c0_tids = [tid for tid, lbl in zip(emb_tids, km.labels_) if lbl == 0]
+                c1_tids = [tid for tid, lbl in zip(emb_tids, km.labels_) if lbl == 1]
+                ratio = len(c0_tids) / max(len(emb_tids), 1)
+                if c0_tids and c1_tids and 0.20 <= ratio <= 0.80:
+                    col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
+                    col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
+                    cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
+                    cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
+                    c0_is_a = cost_direct <= cost_swap
+                    team_a_med = col_0 if c0_is_a else col_1
+                    team_b_med = col_1 if c0_is_a else col_0
+                    for tid in c0_tids:
+                        result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
+                    for tid in c1_tids:
+                        result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
+                    # Assign any remaining non-embedded outfield tracks to nearest DINOv2 cluster median color
+                    emb_set = set(emb_tids)
+                    for tid in outfield_tids:
+                        if tid not in emb_set:
+                            da = perceptual_kit_distance(colors[tid], team_a_med)
+                            db = perceptual_kit_distance(colors[tid], team_b_med)
+                            result[tid] = Team.TEAM_A if da <= db else Team.TEAM_B
+                    used_dinov2 = True
+
+            if not used_dinov2:
+                X_lab = np.array([
+                    [l[0] * 0.45, l[1], l[2]]
+                    for l in (bgr_to_standard_lab(colors[tid]) for tid in outfield_tids)
+                ], dtype=np.float32)
+                km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X_lab)
+                c0_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 0]
+                c1_tids = [tid for tid, lbl in zip(outfield_tids, km.labels_) if lbl == 1]
+                if c0_tids and c1_tids:
+                    col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
+                    col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
+                    cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
+                    cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
+                    c0_is_a = cost_direct <= cost_swap
+                    for tid in c0_tids:
+                        result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
+                    for tid in c1_tids:
+                        result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
 
     return result
 

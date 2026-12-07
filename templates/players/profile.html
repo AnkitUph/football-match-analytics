@@ -7,8 +7,8 @@
     <title>{{ player.name }} — Player Tactical Profile & History</title>
     <meta name="description" content="Aggregated performance metrics, tactical radar, and match-by-match tracking for {{ player.name }} ({{ team.name }}).">
     {% include "includes/head_assets.html" %}
-    <link rel="stylesheet" href="{% static 'css/teams.css' %}">
-    <link rel="stylesheet" href="{% static 'css/player_profile.css' %}">
+    <link rel="stylesheet" href="{% static 'css/teams.css' %}?v=4.0">
+    <link rel="stylesheet" href="{% static 'css/player_profile.css' %}?v=4.0">
 </head>
 <body>
     {% url 'players:list' as players_url %}

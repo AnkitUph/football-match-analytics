@@ -281,6 +281,7 @@ def process_match(self, match_id):
                 home_gk_bgr=home_gk_bgr, away_gk_bgr=away_gk_bgr,
                 cls_by_track=cls_by_track,
                 color_samples_by_track=color_samples_by_track,
+                embeddings=track_embeddings,
             )
         else:
             logger.warning(
@@ -1433,65 +1434,97 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         tdeed_shots = [p for p in tdeed_predictions if p.get("label") in tdeed_shot_labels and not is_non_tactical(p.get("frame", 0))]
 
         ball_pt_map = {p.frame_idx: p for p in tactical_ball_trajectory}
+        ident_by_master_id = {ident.master_id: ident for ident in identities}
+        # Pre-index valid team possession touches for occlusion-resilient pass completion
+        team_poss_touches = []
+        for pe in sorted(possession_events, key=lambda x: x.frame_idx):
+            pe_ident = ident_by_master_id.get(pe.player_master_id)
+            if pe_ident is not None and pe_ident.team in (Team.TEAM_A, Team.TEAM_B):
+                team_poss_touches.append((pe.frame_idx, pe_ident))
         tdeed_recorded_passes = []
         tdeed_pass_events = []
 
         for p in tdeed_passes:
             f = int(p.get("frame", 0))
             b_pt = ball_pt_map.get(f)
+            launch_f = f
+            # Allow +/- 10 frames (0.4s) temporal tolerance around T-DEED spot timestamp
             if b_pt is None:
-                continue
+                for df in range(1, 11):
+                    if (f - df) in ball_pt_map:
+                        b_pt = ball_pt_map[f - df]
+                        launch_f = f - df
+                        break
+                    if (f + df) in ball_pt_map:
+                        b_pt = ball_pt_map[f + df]
+                        launch_f = f + df
+                        break
 
-            # Find closest player at pass launch
+            # Find closest player at pass launch (check launch_f and +/- 3 frames)
             passer, best_dist = None, float("inf")
-            has_pitch_launch = (b_pt.x_m is not None)
-            for ident in identities:
-                if getattr(ident, "cls", None) in (ObjectClass.REFEREE, ObjectClass.BALL) or ident.team == Team.REFEREE:
-                    continue
-                pos = ident.trajectory.get(f)
-                if has_pitch_launch and pos:
-                    d = ((pos.x_m - b_pt.x_m) ** 2 + (pos.y_m - b_pt.y_m) ** 2) ** 0.5
-                else:
-                    det = getattr(ident, "pixel_detections", {}).get(f)
-                    if det is not None and getattr(b_pt, "x_px", None) is not None:
-                        feet_x, feet_y = (det.x1 + det.x2) / 2.0, det.y2
-                        h_box = max(10.0, det.y2 - det.y1)
-                        d_norm = (((b_pt.x_px - feet_x) ** 2 + (b_pt.y_px - feet_y) ** 2) ** 0.5) / h_box
-                        d = d_norm * 2.0
+            if b_pt is not None:
+                has_pitch_launch = (b_pt.x_m is not None)
+                for ident in identities:
+                    if getattr(ident, "cls", None) in (ObjectClass.REFEREE, ObjectClass.BALL) or ident.team == Team.REFEREE:
+                        continue
+                    pos = ident.trajectory.get(launch_f)
+                    if pos is None:
+                        for df in (-1, 1, -2, 2, -3, 3):
+                            pos = ident.trajectory.get(launch_f + df)
+                            if pos is not None:
+                                break
+                    if has_pitch_launch and pos and pos.x_m is not None:
+                        d = ((pos.x_m - b_pt.x_m) ** 2 + (pos.y_m - b_pt.y_m) ** 2) ** 0.5
                     else:
-                        d = float("inf")
-                if d < best_dist:
-                    best_dist = d
-                    passer = ident
+                        det = getattr(ident, "pixel_detections", {}).get(launch_f)
+                        if det is not None and getattr(b_pt, "x_px", None) is not None:
+                            feet_x, feet_y = (det.x1 + det.x2) / 2.0, det.y2
+                            h_box = max(10.0, det.y2 - det.y1)
+                            d_norm = (((b_pt.x_px - feet_x) ** 2 + (b_pt.y_px - feet_y) ** 2) ** 0.5) / h_box
+                            d = d_norm * 2.0
+                        else:
+                            d = float("inf")
+                    if d < best_dist:
+                        best_dist = d
+                        passer = ident
 
-            if (
-                passer is None
-                or best_dist > 3.5
-                or passer.team not in (Team.TEAM_A, Team.TEAM_B)
-            ):
-                continue
+            # Fallback when ball is briefly occluded at kick frame: ground passer via
+            # nearest possession touch within +/- 25 frames (1.0s)
+            if passer is None or best_dist > 5.0 or passer.team not in (Team.TEAM_A, Team.TEAM_B):
+                nearest_touch = min(
+                    ((abs(tf - f), tf, ti) for tf, ti in team_poss_touches if abs(tf - f) <= 25),
+                    key=lambda x: x[0],
+                    default=None,
+                )
+                if nearest_touch is not None:
+                    _, launch_f, passer = nearest_touch
+                    best_dist = 1.5
+                else:
+                    continue
 
             p_team = passer.team
             passes_attempted_by_team[p_team] += 1
 
-            # Look ahead [f + 8, f + 85] for first receiver with dynamic trajectory proximity
+            # Look ahead [launch_f + 8, launch_f + 85] for first receiver (excluding passer)
             receiver, rec_frame = None, None
-            current_shot = shot_for_frame(f)
+            current_shot = shot_for_frame(launch_f)
             lookahead_end = min(
-                f + 85,
+                launch_f + 85,
                 current_shot.end_frame if current_shot is not None else total_frames,
             )
             best_rec_dist = float("inf")
-            for f_ahead in range(f + 8, lookahead_end):
+            for f_ahead in range(launch_f + 8, lookahead_end):
                 ahead_b = ball_pt_map.get(f_ahead)
                 if not ahead_b:
                     continue
                 has_pitch_ahead = (ahead_b.x_m is not None)
                 for ident in identities:
+                    if ident.master_id == passer.master_id:
+                        continue
                     if getattr(ident, "cls", None) in (ObjectClass.REFEREE, ObjectClass.BALL) or ident.team == Team.REFEREE:
                         continue
                     r_pos = ident.trajectory.get(f_ahead)
-                    if has_pitch_ahead and r_pos:
+                    if has_pitch_ahead and r_pos and r_pos.x_m is not None:
                         d_ball = ((r_pos.x_m - ahead_b.x_m) ** 2 + (r_pos.y_m - ahead_b.y_m) ** 2) ** 0.5
                     else:
                         det = getattr(ident, "pixel_detections", {}).get(f_ahead)
@@ -1502,12 +1535,11 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                             d_ball = d_norm * 2.0
                         else:
                             d_ball = float("inf")
-                    if d_ball <= 3.2 and d_ball < best_rec_dist:
+                    if d_ball <= 3.8 and d_ball < best_rec_dist:
                         best_rec_dist = d_ball
                         receiver = ident
                         rec_frame = f_ahead
-                # If we found a very close receiver (< 1.8m), stop searching
-                if receiver and best_rec_dist <= 1.8:
+                if receiver and best_rec_dist <= 2.0:
                     break
 
             is_completed = False
@@ -1516,28 +1548,56 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     is_completed = True
                 elif receiver.team in (Team.TEAM_A, Team.TEAM_B):
                     is_completed = False  # Intercepted by opponent
-                elif receiver.team == Team.UNKNOWN and best_rec_dist <= 2.2:
+                elif receiver.team == Team.UNKNOWN and best_rec_dist <= 2.5:
                     is_completed = True
+            else:
+                # General possession-continuity fallback when ball disappears briefly in flight:
+                # check the next team possession touch within 4s (100 frames)
+                next_touch = next(
+                    (
+                        (tf, ti) for tf, ti in team_poss_touches
+                        if launch_f + 6 < tf <= launch_f + 100
+                        and (ti.master_id != passer.master_id or (tf - launch_f) >= 15)
+                    ),
+                    None,
+                )
+                if next_touch is not None:
+                    rec_frame, next_ident = next_touch
+                    if next_ident.team == p_team:
+                        is_completed = True
+                        if next_ident.master_id != passer.master_id:
+                            receiver = next_ident
+                    else:
+                        is_completed = False
             fallback_end = min(
-                f + 25,
+                launch_f + 25,
                 current_shot.end_frame - 1 if current_shot is not None else total_frames - 1,
             )
             end_f = rec_frame if rec_frame else fallback_end
             end_b = ball_pt_map.get(end_f, b_pt)
-            if b_pt.x_m is not None and end_b.x_m is not None:
+            if b_pt is not None and end_b is not None and b_pt.x_m is not None and end_b.x_m is not None:
                 pass_len = ((end_b.x_m - b_pt.x_m) ** 2 + (end_b.y_m - b_pt.y_m) ** 2) ** 0.5
                 sx_val, sy_val = round(b_pt.x_m, 2), round(b_pt.y_m, 2)
                 ex_val, ey_val = round(end_b.x_m, 2), round(end_b.y_m, 2)
-            else:
+            elif b_pt is not None and end_b is not None:
                 scale_px = 1.8 / 50.0
                 pass_len = (((end_b.x_px or 0.0) - (b_pt.x_px or 0.0)) ** 2 + ((end_b.y_px or 0.0) - (b_pt.y_px or 0.0)) ** 2) ** 0.5 * scale_px
                 sx_val, sy_val = 0.0, 0.0
                 ex_val, ey_val = 0.0, 0.0
+            else:
+                p_pos = passer.trajectory.get(launch_f)
+                r_pos = receiver.trajectory.get(end_f) if receiver else None
+                if p_pos and r_pos and p_pos.x_m is not None and r_pos.x_m is not None:
+                    pass_len = ((r_pos.x_m - p_pos.x_m) ** 2 + (r_pos.y_m - p_pos.y_m) ** 2) ** 0.5
+                    sx_val, sy_val = round(p_pos.x_m, 2), round(p_pos.y_m, 2)
+                    ex_val, ey_val = round(r_pos.x_m, 2), round(r_pos.y_m, 2)
+                else:
+                    pass_len, sx_val, sy_val, ex_val, ey_val = 12.0, 0.0, 0.0, 0.0, 0.0
 
             tdeed_recorded_passes.append({
                 "frame_idx": end_f,
-                "start_frame": f,
-                "minute": max(1, round((f / 25.0) / 60.0)),
+                "start_frame": launch_f,
+                "minute": max(1, round((launch_f / 25.0) / 60.0)),
                 "player_id": passer.master_id,
                 "passer_track_id": passer.master_id,
                 "receiver_track_id": receiver.master_id if receiver else "",
@@ -1550,7 +1610,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                 "end_y": ey_val,
                 "distance_m": round(pass_len, 1),
                 "length_m": round(pass_len, 1),
-                "speed_mps": round(pass_len / (max(1, end_f - f) / 25.0), 1),
+                "speed_mps": round(pass_len / (max(1, end_f - launch_f) / 25.0), 1),
                 "is_completed": is_completed,
                 "pass_type": p.get("label", "pass").lower().replace(" ", "_"),
                 "confidence": round(float(p.get("confidence", 0.5)), 2),
@@ -1561,21 +1621,39 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             tdeed_pass_events.append(
                 Event(
                     event_type="pass",
-                    frame_idx=f,
+                    frame_idx=launch_f,
                     player_master_id=passer.master_id,
                     metadata={"is_completed": is_completed, "source": "tdeed"},
                 )
             )
 
-        # Enrich continuous tracking passes with T-DEED spotted confidence where timestamps align
+        # Fuse T-DEED passes with continuous tracking passes:
+        # 1) Enrich aligned tracking passes with T-DEED confidence
+        # 2) Append non-overlapping T-DEED passes that tracking missed (deduplicated within 15 frames)
         if tdeed_recorded_passes:
+            existing_starts = [p.get("start_frame", p.get("frame_idx", 0)) for p in recorded_passes]
             tdeed_f_map = {tp["start_frame"]: tp for tp in tdeed_recorded_passes}
             for p in recorded_passes:
                 sf = p.get("start_frame", p.get("frame_idx", 0))
-                matching_tp = next((tp for tf, tp in tdeed_f_map.items() if abs(tf - sf) <= 5), None)
+                matching_tp = next((tp for tf, tp in tdeed_f_map.items() if abs(tf - sf) <= 15), None)
                 if matching_tp:
                     p["tdeed_confidence"] = matching_tp.get("confidence", 0.5)
                     p["source"] = "tracking+tdeed"
+
+            added_tdeed = 0
+            for tp in sorted(tdeed_recorded_passes, key=lambda x: x["start_frame"]):
+                tf = tp["start_frame"]
+                if any(abs(tf - ef) <= 15 for ef in existing_starts):
+                    continue
+                recorded_passes.append(tp)
+                existing_starts.append(tf)
+                added_tdeed += 1
+            if added_tdeed:
+                recorded_passes.sort(key=lambda x: x.get("frame_idx", x.get("start_frame", 0)))
+                logger.info(
+                    "Fused %d T-DEED passes into match=%s (total recorded_passes=%d)",
+                    added_tdeed, match.id, len(recorded_passes),
+                )
 
         # Merge / cross-reference shots (never discard heuristic goals or fabricate a default goal)
         tdeed_defending_goals = infer_team_defending_goals(
@@ -1686,6 +1764,34 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         elif tdeed_inference_succeeded:
             reason = "no SHOT/GOAL predictions" if not tdeed_shots else "predictions could not be linked to ball tracking"
             logger.warning("T-DEED produced %s; retaining %d heuristic shots", reason, len(shot_events))
+
+    # Deduplicate same-goal-direction shots within an 8s (200-frame) sequence cooldown
+    # and filter out long-range (>28m) non-goal heuristic clearances misclassified as shots.
+    if shot_events:
+        deduped_shots = []
+        for ev in sorted(shot_events, key=lambda x: x.frame_idx):
+            is_g = bool(ev.metadata.get("is_goal", False))
+            src = str(ev.metadata.get("source", ""))
+            dist_m = float(ev.metadata.get("origin_distance_m", 0.0))
+            if not is_g and "tdeed" not in src and dist_m > 28.0:
+                continue
+            tg = ev.metadata.get("target_goal")
+            prev = next(
+                (
+                    d for d in reversed(deduped_shots)
+                    if d.metadata.get("target_goal") == tg and abs(ev.frame_idx - d.frame_idx) <= 200
+                ),
+                None,
+            )
+            if prev is not None:
+                # Keep the stronger event (goal > tdeed > closer to goal)
+                if is_g and not prev.metadata.get("is_goal", False):
+                    deduped_shots[deduped_shots.index(prev)] = ev
+                elif not prev.metadata.get("is_goal", False) and dist_m < float(prev.metadata.get("origin_distance_m", 99.0)):
+                    deduped_shots[deduped_shots.index(prev)] = ev
+            else:
+                deduped_shots.append(ev)
+        shot_events = deduped_shots
 
     team_by_master_id = {i.master_id: i.team for i in identities}
 
@@ -1962,32 +2068,41 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
 
     # Auto-sync confirmed goals to MatchGoal and update scoreboard
     # Clear stale auto-synced goals for this match to ensure clean sync
+    from apps.matches.models import MatchLineup
+    lineup_pos_by_id = dict(MatchLineup.objects.filter(match=match).values_list("id", "position"))
     MatchGoal.objects.filter(match=match).delete()
     for s in recorded_shots:
         if s.get("is_goal"):
             goal_team = match.home_team if s["team"] == "team_a" else match.away_team
             scorer_lid = track_to_lineup.get(s.get("track_id"))
-            # If the scorer's track hasn't been assigned to a lineup entry yet, assign to an available starting attacker
-            if not scorer_lid and s.get("track_id"):
-                from apps.matches.models import MatchLineup
+            # Guardrail: never credit an open-play goal to a goalkeeper when outfield players exist
+            if scorer_lid and "GK" in str(lineup_pos_by_id.get(scorer_lid, "")).upper():
+                scorer_lid = None
+            # If the scorer's track hasn't been assigned to an outfield lineup entry yet, pick an attacking starter
+            if not scorer_lid:
                 side = MatchLineup.Side.HOME if s["team"] == "team_a" else MatchLineup.Side.AWAY
                 assigned_lids = set(TrackPlayerIdentification.objects.filter(match=match).values_list("lineup_entry_id", flat=True))
-                unassigned_starters = MatchLineup.objects.filter(match=match, side=side, is_starting=True).exclude(id__in=assigned_lids)
+                starters = MatchLineup.objects.filter(match=match, side=side, is_starting=True)
+                unassigned_starters = starters.exclude(id__in=assigned_lids)
                 candidate_lineup = (
                     unassigned_starters.filter(position__icontains="FWD").first()
                     or unassigned_starters.filter(position__icontains="MID").first()
                     or unassigned_starters.exclude(position__icontains="GK").first()
-                    or unassigned_starters.first()
+                    or starters.filter(position__icontains="FWD").first()
+                    or starters.filter(position__icontains="MID").first()
+                    or starters.exclude(position__icontains="GK").first()
+                    or starters.first()
                 )
                 if candidate_lineup:
-                    TrackPlayerIdentification.objects.create(
-                        match=match,
-                        track_id=s["track_id"],
-                        lineup_entry=candidate_lineup,
-                        is_auto_assigned=True,
-                    )
+                    if s.get("track_id") and s["track_id"] not in track_to_lineup:
+                        TrackPlayerIdentification.objects.create(
+                            match=match,
+                            track_id=s["track_id"],
+                            lineup_entry=candidate_lineup,
+                            is_auto_assigned=True,
+                        )
+                        track_to_lineup[s["track_id"]] = candidate_lineup.id
                     scorer_lid = candidate_lineup.id
-                    track_to_lineup[s["track_id"]] = scorer_lid
 
             # Auto-attribute assist: last completed same-team pass within 12s (300 frames) before the goal
             assistant_lid = None
@@ -2029,8 +2144,17 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             if update_fields:
                 goal_obj.save(update_fields=update_fields)
     _recompute_match_score(match)
-    TeamStatistics.objects.filter(match=match, team=match.home_team).update(goals=match.home_score)
-    TeamStatistics.objects.filter(match=match, team=match.away_team).update(goals=match.away_score)
+    for t_key, team_obj in [("team_a", match.home_team), ("team_b", match.away_team)]:
+        t_shots = [s for s in recorded_shots if s.get("team") == t_key]
+        t_sot = sum(1 for s in t_shots if s.get("is_on_target") or s.get("is_goal"))
+        t_xg = round(sum(float(s.get("xg", 0.0)) for s in t_shots), 2)
+        t_goals = match.home_score if t_key == "team_a" else match.away_score
+        TeamStatistics.objects.filter(match=match, team=team_obj).update(
+            goals=t_goals,
+            shots=len(t_shots),
+            shots_on_target=t_sot,
+            xg=t_xg,
+        )
 
     goals_by_track_id = defaultdict(int)
     assists_by_track_id = defaultdict(int)

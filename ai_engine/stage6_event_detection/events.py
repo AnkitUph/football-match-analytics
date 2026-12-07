@@ -1272,8 +1272,28 @@ def compute_player_physical_metrics(
             if inst_speed > 0.5:
                 speeds.append(inst_speed)
 
-    if speeds:
-        sorted_speeds = sorted(speeds)
+    # Compute sustained 0.5s window speeds (FIFA/Opta sprint standard) to eliminate
+    # single-frame homography jitter that otherwise clamps every player at 36 km/h.
+    sustained_speeds = []
+    stride_frames = max(1, int(round(0.5 * fps)))
+    j = 0
+    for i in range(n):
+        while j < n and frames[j] - frames[i] < stride_frames:
+            j += 1
+        if j >= n:
+            break
+        dt_f = frames[j] - frames[i]
+        if dt_f <= int(1.2 * fps):
+            dt_s = dt_f / fps
+            dx = smooth_xs[j] - smooth_xs[i]
+            dy = smooth_ys[j] - smooth_ys[i]
+            spd = ((dx * dx + dy * dy) ** 0.5) / dt_s
+            if 0.5 < spd <= min(max_speed_mps, 9.8):
+                sustained_speeds.append(spd)
+
+    speed_pool = sustained_speeds if len(sustained_speeds) >= 3 else speeds
+    if speed_pool:
+        sorted_speeds = sorted(speed_pool)
         p95_idx = int(len(sorted_speeds) * 0.95)
         peak_mps = sorted_speeds[min(p95_idx, len(sorted_speeds) - 1)]
     else:
