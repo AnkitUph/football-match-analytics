@@ -190,9 +190,9 @@ class PipelineConfig:
     # until the configured detector and tracker have been reviewed on footage.
     enable_shot_detection: bool = False
     enable_reid: bool = False
-    # Jersey OCR is disabled by default; enable it only when player crops have
-    # enough source resolution for legible shirt numbers.
-    enable_ocr: bool = False
+    # Lineup-whitelisted, legibility-gated Jersey OCR (only runs on tall,
+    # sharp torso crops and filters against MatchLineup squad numbers).
+    enable_ocr: bool = True
 
 
 DEFAULT_CONFIG = PipelineConfig()

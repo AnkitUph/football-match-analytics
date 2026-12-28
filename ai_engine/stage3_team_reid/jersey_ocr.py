@@ -208,15 +208,28 @@ def run_jersey_ocr_for_tracklets(
     if min_agreeing_reads is None:
         min_agreeing_reads = config.ocr_min_agreeing_reads
 
-    temporal_reader = JerseyNumberReader()
-    ocr = JerseyOCR(config) if temporal_reader.deep_model is None else None
+    # Use EasyOCR/PARSeq on genuinely legible close-up/mid-shot torso crops
+    # (the legacy jersey_number_temporal_best.pth checkpoint collapsed to 10/11/12
+    # at <0.40 conf on broadcast footage). Cap total OCR crops so Stage 3c stays <15s.
+    ocr = JerseyOCR(config)
 
     player_tracklets = [
         t for t in tracklets
-        if t.team in (Team.TEAM_A, Team.TEAM_B) and (len(t.detections) >= 8 or len(tracklets) <= 40)
+        if t.team in (Team.TEAM_A, Team.TEAM_B)
+        and (len(t.detections) >= 15 or len(tracklets) <= 40)
+        and t.detections
+        and max((d.bbox[3] - d.bbox[1]) for d in t.detections) >= 110
     ]
     if not player_tracklets:
         return
+
+    # Prioritize tallest tracklets (most legible close-ups/set pieces)
+    player_tracklets.sort(
+        key=lambda t: max((d.bbox[3] - d.bbox[1]) for d in t.detections),
+        reverse=True,
+    )
+    player_tracklets = player_tracklets[:25]
+    max_samples_per_tracklet = min(max_samples_per_tracklet, 4)
 
     # Prioritize tallest detections (highest pixel legibility) while maintaining temporal spread
     crops_needed_by_frame: dict[int, list[tuple[Tracklet, tuple]]] = defaultdict(list)
@@ -286,32 +299,19 @@ def run_jersey_ocr_for_tracklets(
                     continue
 
                 allowed = allowed_jerseys_by_team.get(t.team) if allowed_jerseys_by_team else None
-                if temporal_reader.deep_model is not None:
-                    track_scored_crops[t.track_id].append((legibility, torso_crop))
-                elif ocr is not None:
-                    number, conf = ocr.read_number(torso_crop, allowed_jerseys=allowed)
-                    if number is not None:
-                        track_readings[t.track_id].append((number, conf))
+                number, conf = ocr.read_number(torso_crop, allowed_jerseys=allowed)
+                if number is not None:
+                    track_readings[t.track_id].append((number, conf))
 
     finally:
         cap.release()
 
     for t in player_tracklets:
         allowed = allowed_jerseys_by_team.get(t.team) if allowed_jerseys_by_team else None
-        if temporal_reader.deep_model is not None:
-            scored = track_scored_crops.get(t.track_id, [])
-            if scored:
-                scored.sort(key=lambda item: item[0], reverse=True)
-                top_crops = [c for _, c in scored[:max_samples_per_tracklet]]
-                num, conf = temporal_reader.predict_tracklet_deep(top_crops)
-                if num is not None and (allowed is None or num in allowed):
-                    t.jersey_number = num
-                    t.jersey_number_conf = conf
-        else:
-            readings = track_readings.get(t.track_id, [])
-            if readings:
-                jersey_number, jersey_conf = aggregate_jersey_number(
-                    readings, min_agreeing_reads, allowed_jerseys=allowed
-                )
-                t.jersey_number = jersey_number
-                t.jersey_number_conf = jersey_conf
+        readings = track_readings.get(t.track_id, [])
+        if readings:
+            jersey_number, jersey_conf = aggregate_jersey_number(
+                readings, min_agreeing_reads, allowed_jerseys=allowed
+            )
+            t.jersey_number = jersey_number
+            t.jersey_number_conf = jersey_conf

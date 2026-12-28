@@ -79,6 +79,39 @@ FORMATION_TEMPLATES: dict[str, list[dict[str, Any]]] = {
 }
 
 
+def infer_formation_from_lineup(lineup_entries: list[Any], default: str = "4-3-3") -> str:
+    """
+    Infer the closest supported tactical formation template from the starting XI's
+    DEF / MID / FWD counts (e.g., 4-4-2, 3-5-2, 4-3-3, 3-4-3, 4-2-3-1).
+    """
+    starters = [l for l in lineup_entries if getattr(l, "is_starting", True)]
+    if len(starters) < 8:
+        return default
+    n_def = n_mid = n_fwd = 0
+    for l in starters:
+        p = (getattr(l, "position", "") or "").upper()
+        if "GK" in p:
+            continue
+        if "DEF" in p or "DF" in p or "BACK" in p:
+            n_def += 1
+        elif "MID" in p or "MF" in p:
+            n_mid += 1
+        else:
+            n_fwd += 1
+    key = f"{n_def}-{n_mid}-{n_fwd}"
+    if key in FORMATION_TEMPLATES:
+        return key
+    if n_def == 4 and n_mid == 5 and n_fwd == 1:
+        return "4-2-3-1"
+    if n_def == 3 and n_mid >= 5:
+        return "3-5-2"
+    if n_def == 3:
+        return "3-4-3"
+    if n_fwd == 2:
+        return "4-4-2"
+    return default
+
+
 def get_formation_slots(formation_name: str, defending_left: bool = True) -> list[dict[str, Any]]:
     """
     Returns reference 2D pitch coordinates for the requested formation.
@@ -173,19 +206,41 @@ def match_tracks_to_lineup_hungarian(
     n_players = len(player_slots)
     cost_matrix = np.full((n_tracks, n_players), 999.0, dtype=np.float32)
 
+    # Relative pitch-spread normalization for outfield players so high-pressing
+    # or low-block teams still align cleanly onto their tactical formation slots.
+    outfield_tracks = [t for t in track_summaries if not t.get("is_gk", False)]
+    outfield_slots = [s for _, s in player_slots if s["role"] != "GK"]
+    use_norm = len(outfield_tracks) >= 5 and len(outfield_slots) >= 5
+    if use_norm:
+        t_xs = np.array([float(t.get("median_x", 0.0)) for t in outfield_tracks], dtype=np.float32)
+        t_ys = np.array([float(t.get("median_y", 0.0)) for t in outfield_tracks], dtype=np.float32)
+        s_xs = np.array([float(s["x"]) for s in outfield_slots], dtype=np.float32)
+        s_ys = np.array([float(s["y"]) for s in outfield_slots], dtype=np.float32)
+        t_mx, t_sx = float(np.mean(t_xs)), max(float(np.std(t_xs)), 6.0)
+        t_my, t_sy = float(np.mean(t_ys)), max(float(np.std(t_ys)), 6.0)
+        s_mx, s_sx = float(np.mean(s_xs)), max(float(np.std(s_xs)), 6.0)
+        s_my, s_sy = float(np.mean(s_ys)), max(float(np.std(s_ys)), 6.0)
+
     for i, t in enumerate(track_summaries):
         tx = float(t.get("median_x", 0.0))
         ty = float(t.get("median_y", 0.0))
         is_gk_track = bool(t.get("is_gk", False))
         t_jersey = t.get("jersey_number")
+        t_jersey_conf = float(t.get("jersey_number_conf", 0.5) or 0.5)
 
         for j, (player, slot) in enumerate(player_slots):
             sx = slot["x"]
             sy = slot["y"]
             s_role = slot["role"]
 
-            # 1. 2D Euclidean spatial distance in pitch meters
+            # 1. 2D Euclidean spatial distance in pitch meters (blended with
+            # team-relative normalized slot distance for outfield players)
             dist_2d = float(np.sqrt((tx - sx) ** 2 + (ty - sy) ** 2))
+            if use_norm and not is_gk_track and s_role != "GK":
+                nx = (tx - t_mx) / t_sx * s_sx + s_mx
+                ny = (ty - t_my) / t_sy * s_sy + s_my
+                norm_dist = float(np.sqrt((nx - sx) ** 2 + (ny - sy) ** 2))
+                dist_2d = 0.5 * dist_2d + 0.5 * norm_dist
 
             # 2. Role compatibility constraint
             role_cost = 0.0
@@ -196,13 +251,13 @@ def match_tracks_to_lineup_hungarian(
                 if is_gk_track:
                     role_cost += 150.0
 
-            # 3. Soft Jersey Evidence
+            # 3. Jersey OCR Evidence (strong anchor when confirmed)
             jersey_cost = 0.0
             if t_jersey is not None and getattr(player, "jersey_number", None) is not None:
                 if t_jersey == player.jersey_number:
-                    jersey_cost = -45.0  # Strong positive evidence bonus
+                    jersey_cost = -70.0 if t_jersey_conf >= 0.55 else -45.0
                 else:
-                    jersey_cost = 15.0   # Soft mismatch penalty
+                    jersey_cost = 25.0 if t_jersey_conf >= 0.55 else 15.0
 
             cost_matrix[i, j] = dist_2d + role_cost + jersey_cost
 

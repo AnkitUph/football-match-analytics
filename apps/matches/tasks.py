@@ -323,26 +323,43 @@ def process_match(self, match_id):
             else:
                 t.team = team_by_track_id.get(t.track_id, Team.UNKNOWN)
 
-        # --- Stage 3c: jersey number OCR (secondary signal, gated by config) ---
-        # Runs on player/goalkeeper tracklets only (team_a/team_b) —
-        # referees are skipped, their number isn't relevant here. Mutates
-        # each tracklet's .jersey_number/.jersey_number_conf in place.
-        # Expect a real, honest failure rate: broadcast-resolution torso
-        # crops mean many tracklets will end up with jersey_number=None
-        # (the aggregation function requires multiple agreeing reads
-        # before accepting a number — see jersey_ocr.aggregate_jersey_number).
-        # That's working as intended, not a bug to chase by loosening the
-        # confidence bar. This is purely additive to Stage 1-4 — never
-        # blocks CSV writing, COMPLETED status, or anything downstream.
+        # Persist Stage 3 DINOv2 Re-ID embeddings so Stage 5 cross-cut gallery
+        # consolidation can link player fragments across camera cuts.
+        if track_embeddings:
+            try:
+                from django.conf import settings as _dj_settings
+                cache_dir = os.path.join(_dj_settings.MEDIA_ROOT, "matches", "cache")
+                os.makedirs(cache_dir, exist_ok=True)
+                emb_path = os.path.join(cache_dir, f"reid_embeddings_match_{match.id}.npz")
+                np.savez_compressed(
+                    emb_path,
+                    **{str(tid): np.asarray(emb, dtype=np.float16) for tid, emb in track_embeddings.items()},
+                )
+            except Exception as exc:
+                logger.warning("Failed to persist Re-ID embeddings for match=%s: %s", match.id, exc)
+
+        # --- Stage 3c: jersey number OCR (lineup-whitelisted, legibility-gated) ---
         if DEFAULT_CONFIG.enable_ocr and DEFAULT_CONFIG.team_reid.ocr_enabled:
             from ai_engine.stage3_team_reid.jersey_ocr import run_jersey_ocr_for_tracklets
+            from apps.matches.models import MatchLineup
             try:
-                run_jersey_ocr_for_tracklets(valid, video_path, DEFAULT_CONFIG.team_reid)
-            except Exception:
-                # OCR is a bonus signal — a failure here (e.g. EasyOCR
-                # model download issue) should not fail the whole match.
-                # Tracklets simply keep jersey_number=None (their default).
-                pass
+                home_j = set(MatchLineup.objects.filter(match=match, side=MatchLineup.Side.HOME).values_list("jersey_number", flat=True))
+                away_j = set(MatchLineup.objects.filter(match=match, side=MatchLineup.Side.AWAY).values_list("jersey_number", flat=True))
+                allowed_by_team = {}
+                if home_j:
+                    allowed_by_team[Team.TEAM_A] = home_j
+                if away_j:
+                    allowed_by_team[Team.TEAM_B] = away_j
+                run_jersey_ocr_for_tracklets(
+                    valid,
+                    video_path,
+                    DEFAULT_CONFIG.team_reid,
+                    allowed_jerseys_by_team=allowed_by_team or None,
+                )
+                ocr_hits = sum(1 for t in valid if t.jersey_number is not None)
+                logger.info("Stage 3c Jersey OCR: detected %d/%d lineup-verified tracklet numbers for match=%s", ocr_hits, len(valid), match.id)
+            except Exception as exc:
+                logger.warning("Stage 3c Jersey OCR skipped for match=%s: %s", match.id, exc)
 
         match.processing_progress = 70
         match.save(update_fields=["processing_progress", "updated_at"])
@@ -1026,6 +1043,19 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             jersey_conf = float(raw_conf) if raw_conf not in (None, "") else 0.0
             jersey_by_track[track_id] = (jersey_number, jersey_conf)
 
+    # Load cached Stage 3 DINOv2 Re-ID embeddings when available
+    cached_embeddings: dict[int, list[float]] = {}
+    try:
+        from django.conf import settings as _dj_settings
+        emb_path = os.path.join(_dj_settings.MEDIA_ROOT, "matches", "cache", f"reid_embeddings_match_{match.id}.npz")
+        if os.path.exists(emb_path):
+            with np.load(emb_path) as data:
+                for k in data.files:
+                    cached_embeddings[int(k)] = data[k].astype(np.float32).tolist()
+            logger.info("compute_pitch_mapping: loaded %d cached DINOv2 embeddings for match=%s", len(cached_embeddings), match.id)
+    except Exception as exc:
+        logger.warning("compute_pitch_mapping: could not load cached embeddings for match=%s: %s", match.id, exc)
+
     valid = []
     for track_id, dets in detections_by_track.items():
         dets.sort(key=lambda d: d.frame_idx)
@@ -1039,6 +1069,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             detections=dets,
             cls=dets[0].cls,
             team=team_by_track[track_id],
+            reid_embedding=cached_embeddings.get(track_id),
             jersey_number=jersey_number,
             jersey_number_conf=jersey_conf,
         ))
@@ -1227,9 +1258,38 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
     files.ball_tracking_csv.save(f"match_{match.id}_ball.csv", ContentFile(ball_csv.getvalue()), save=True)
 
 
-    # --- Merge fragmented raw tracklets using metric pitch distance and Unified Master ID Table ---
-    from ai_engine.stage5_pitch_mapping.identity_association import build_unified_master_identity_table
-    stitched, id_mapping = build_unified_master_identity_table(
+    # Run lineup-whitelisted Jersey OCR if enabled and no jersey numbers exist yet
+    if (
+        DEFAULT_CONFIG.enable_ocr
+        and DEFAULT_CONFIG.team_reid.ocr_enabled
+        and video_path
+        and os.path.exists(video_path)
+        and not any(t.jersey_number is not None for t in valid)
+    ):
+        try:
+            from ai_engine.stage3_team_reid.jersey_ocr import run_jersey_ocr_for_tracklets
+            from apps.matches.models import MatchLineup
+            home_j = set(MatchLineup.objects.filter(match=match, side=MatchLineup.Side.HOME).values_list("jersey_number", flat=True))
+            away_j = set(MatchLineup.objects.filter(match=match, side=MatchLineup.Side.AWAY).values_list("jersey_number", flat=True))
+            allowed_by_team = {}
+            if home_j:
+                allowed_by_team[Team.TEAM_A] = home_j
+            if away_j:
+                allowed_by_team[Team.TEAM_B] = away_j
+            run_jersey_ocr_for_tracklets(
+                valid,
+                video_path,
+                DEFAULT_CONFIG.team_reid,
+                allowed_jerseys_by_team=allowed_by_team or None,
+            )
+            ocr_hits = sum(1 for t in valid if t.jersey_number is not None)
+            logger.info("compute_pitch_mapping: Jersey OCR detected %d lineup-verified tracklet numbers for match=%s", ocr_hits, match.id)
+        except Exception as exc:
+            logger.warning("compute_pitch_mapping: Jersey OCR skipped (%s)", exc)
+
+    # --- Consolidate fragmented raw tracklets into persistent <=22 match-long Master Identities ---
+    from ai_engine.stage5_pitch_mapping.identity_association import consolidate_tracklets_to_master_identities
+    stitched, id_mapping = consolidate_tracklets_to_master_identities(
         valid, DEFAULT_CONFIG.pitch_mapping, fps=25.0, homography_by_frame=homography_by_frame
     )
 
@@ -1266,7 +1326,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             if abs(pt.x_m) <= 55.0 and abs(pt.y_m) <= 37.0:
                 traj[det.frame_idx] = PitchPoint(x_m=pt.x_m, y_m=pt.y_m)
         identities.append(MasterIdentity(
-            master_id=t.track_id, team=t.team, reid_embedding=[],
+            master_id=t.track_id, team=t.team, reid_embedding=t.reid_embedding or [],
             jersey_number=t.jersey_number, cls=t.cls, trajectory=traj,
             pixel_detections=pixel_dets,
         ))
@@ -2268,14 +2328,24 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
         pts = list(identity.trajectory.values())
         xs = [p.x_m for p in pts if p.x_m is not None]
         ys = [p.y_m for p in pts if p.y_m is not None]
-        if not xs:
-            continue
-        ux = float(np.median(xs))
-        uy = float(np.median(ys))
-        is_gk_frag = (cls_by_track.get(tid) in (ObjectClass.GOALKEEPER, "goalkeeper")) or (abs(ux) > 40.0)
-        same_role = [a for a in anchors if a[3] == is_gk_frag]
-        pool = same_role if same_role else anchors
-        target_tid = min(pool, key=lambda a: (ux - a[1]) ** 2 + (uy - a[2]) ** 2)[0]
+        if xs:
+            ux = float(np.median(xs))
+            uy = float(np.median(ys))
+            is_gk_frag = (cls_by_track.get(tid) in (ObjectClass.GOALKEEPER, "goalkeeper")) or (abs(ux) > 40.0)
+            same_role = [a for a in anchors if a[3] == is_gk_frag]
+            pool = same_role if same_role else anchors
+            target_tid = min(pool, key=lambda a: (ux - a[1]) ** 2 + (uy - a[2]) ** 2)[0]
+        else:
+            has_events = (
+                passes_attempted_by_track_id.get(tid, 0) > 0
+                or shots_by_track_id.get(tid, 0) > 0
+                or tackles_by_track_id.get(tid, 0) > 0
+            )
+            if not has_events:
+                continue
+            outfield_anchors = [a for a in anchors if not a[3]]
+            pool = outfield_anchors if outfield_anchors else anchors
+            target_tid = max(pool, key=lambda a: passes_attempted_by_track_id.get(a[0], 0))[0]
 
         # Roll up real physical metrics
         src_phys = physical_by_track_id.get(tid)
@@ -2681,10 +2751,17 @@ def _auto_assign_unidentified_tracks(match, identities, cls_by_track=None):
         if not available_lineups:
             continue
 
-        formation_str = getattr(match, "home_formation", "4-3-3") if side == MatchLineup.Side.HOME else getattr(match, "away_formation", "4-3-3")
-        formation_str = formation_str or "4-3-3"
-        all_med_x = [t["median_x"] for t in track_summaries]
-        defending_left = (np.mean(all_med_x) <= 0) if all_med_x else True
+        from ai_engine.stage5_pitch_mapping.formation_matcher import infer_formation_from_lineup
+        explicit_fmt = getattr(match, "home_formation", None) if side == MatchLineup.Side.HOME else getattr(match, "away_formation", None)
+        formation_str = explicit_fmt or infer_formation_from_lineup(available_lineups, default="4-3-3")
+
+        # Anchor defending side using the Goalkeeper track's median_x (always near -48m or +48m)
+        # instead of team mean x, which can flip when a team dominates possession in the opponent's half.
+        if gk_tracks:
+            defending_left = gk_tracks[0]["median_x"] <= 0.0
+        else:
+            all_med_x = [t["median_x"] for t in track_summaries]
+            defending_left = (np.mean(all_med_x) <= 0) if all_med_x else True
 
         assigned_pairs, _ = match_tracks_to_lineup_hungarian(
             track_summaries, available_lineups, formation_name=formation_str, defending_left=defending_left

@@ -194,3 +194,46 @@ def test_option4_hybrid_goal_verifier_parsing_and_kickoff_reset():
     assert has_kickoff_reset(450, ball, ids, window_frames=100) is True
 
 
+def test_cross_cut_gallery_consolidation_and_formation_inference():
+    from types import SimpleNamespace
+    from ai_engine.config import PitchMappingConfig
+    from ai_engine.stage5_pitch_mapping.identity_association import consolidate_tracklets_to_master_identities
+    from ai_engine.stage5_pitch_mapping.formation_matcher import infer_formation_from_lineup
+    from ai_engine.stage3_team_reid.team_classifier import adaptive_lightness_weight
+    from ai_engine.utils.types import Tracklet
+
+    # Two fragments of the same player separated by a 500-frame camera cut (beyond short-gap limit)
+    e1 = np.zeros(384, dtype=np.float32)
+    e1[0] = 1.0
+    e2 = np.zeros(384, dtype=np.float32)
+    e2[1] = 1.0
+
+    t1 = Tracklet(track_id=1, shot_id=0, cls=ObjectClass.PLAYER, team=Team.TEAM_A, reid_embedding=e1.tolist(), jersey_number=9, jersey_number_conf=0.85)
+    t2 = Tracklet(track_id=2, shot_id=1, cls=ObjectClass.PLAYER, team=Team.TEAM_A, reid_embedding=e1.tolist(), jersey_number=9, jersey_number_conf=0.80)
+    t3 = Tracklet(track_id=3, shot_id=1, cls=ObjectClass.PLAYER, team=Team.TEAM_A, reid_embedding=e2.tolist(), jersey_number=10, jersey_number_conf=0.90)
+    for f in range(0, 20):
+        t1.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=100, y1=100, x2=140, y2=200))
+    for f in range(520, 540):
+        t2.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=100, y1=100, x2=140, y2=200))
+        t3.detections.append(Detection(frame_idx=f, cls=ObjectClass.PLAYER, conf=0.9, x1=300, y1=100, x2=340, y2=200))
+
+    consolidated, id_map = consolidate_tracklets_to_master_identities([t1, t2, t3], PitchMappingConfig(), fps=25.0)
+    assert id_map[1] == id_map[2]
+    assert id_map[3] != id_map[1]
+    assert len(consolidated) == 2
+
+    # Formation inference from lineup positions
+    lineup_442 = (
+        [SimpleNamespace(position="GK", is_starting=True)]
+        + [SimpleNamespace(position="DEF", is_starting=True)] * 4
+        + [SimpleNamespace(position="MID", is_starting=True)] * 4
+        + [SimpleNamespace(position="FWD", is_starting=True)] * 2
+    )
+    assert infer_formation_from_lineup(lineup_442) == "4-4-2"
+
+    # Adaptive lightness weight: Dark Blue vs White -> 1.25; Blue vs Claret -> 0.20
+    assert adaptive_lightness_weight(np.array([138.0, 63.0, 28.0]), np.array([240.0, 240.0, 240.0])) == 1.25
+    assert adaptive_lightness_weight(np.array([148.0, 70.0, 3.0]), np.array([69.0, 29.0, 108.0])) == 0.20
+
+
+
