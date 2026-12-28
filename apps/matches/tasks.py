@@ -282,6 +282,7 @@ def process_match(self, match_id):
                 cls_by_track=cls_by_track,
                 color_samples_by_track=color_samples_by_track,
                 embeddings=track_embeddings,
+                track_weights={t.track_id: len(t.detections) for t in valid},
             )
         else:
             logger.warning(
@@ -1074,22 +1075,24 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             jersey_number_conf=jersey_conf,
         ))
 
-    # Refresh team classifications if needed (high unknown ratio or severe team imbalance)
-    unknown_track_count = sum(1 for t in valid if t.team == Team.UNKNOWN)
+    # Refresh team classifications if needed (high unknown detection ratio or severe team imbalance)
+    det_unknown = sum(len(t.detections) for t in valid if t.team == Team.UNKNOWN)
     det_a = sum(len(t.detections) for t in valid if t.team == Team.TEAM_A)
     det_b = sum(len(t.detections) for t in valid if t.team == Team.TEAM_B)
     det_ab = det_a + det_b
+    det_total = det_ab + det_unknown
+    unknown_det_ratio = det_unknown / max(det_total, 1)
     severe_team_imbalance = det_ab > 0 and (max(det_a, det_b) / det_ab) > 0.75
     if (
-        (unknown_track_count / max(len(valid), 1) > 0.08 or severe_team_imbalance)
+        (unknown_det_ratio > 0.12 or severe_team_imbalance)
         and video_path
         and os.path.exists(video_path)
         and match.home_kit_color
         and match.away_kit_color
     ):
         logger.info(
-            "compute_pitch_mapping: refreshing team classification (unknown=%d/%d, team_a_dets=%d, team_b_dets=%d) from %s",
-            unknown_track_count, len(valid), det_a, det_b, video_path,
+            "compute_pitch_mapping: refreshing team classification (unknown_dets=%.1f%%, team_a_dets=%d, team_b_dets=%d) from %s",
+            100.0 * unknown_det_ratio, det_a, det_b, video_path,
         )
         try:
             from ai_engine.stage3_team_reid.team_classifier import (
@@ -1137,11 +1140,17 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             away_gk_bgr = _hex_to_bgr(match.away_gk_kit_color) if match.away_gk_kit_color else None
             median_colors = {tid: np.median(cols, axis=0) for tid, cols in colors_by_track.items() if cols}
             cls_by_track_map = {t.track_id: t.cls for t in valid}
+            emb_map = {
+                t.track_id: np.asarray(t.reid_embedding, dtype=np.float32)
+                for t in valid if t.reid_embedding
+            }
             team_by_track_id = classify_teams_with_fallback(
                 median_colors, home_bgr, away_bgr, DEFAULT_CONFIG.team_reid,
                 home_gk_bgr=home_gk_bgr, away_gk_bgr=away_gk_bgr,
                 cls_by_track=cls_by_track_map,
                 color_samples_by_track=colors_by_track,
+                embeddings=emb_map or None,
+                track_weights={t.track_id: len(t.detections) for t in valid},
             )
             for t in valid:
                 if t.track_id in team_by_track_id:

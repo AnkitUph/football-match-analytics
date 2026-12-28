@@ -368,6 +368,7 @@ def classify_teams_with_fallback(
     cls_by_track: dict[int, any] | None = None,
     color_samples_by_track: dict[int, list[np.ndarray]] | None = None,
     embeddings: dict[int, np.ndarray] | None = None,
+    track_weights: dict[int, int] | None = None,
 ) -> dict[int, Team]:
     """
     Primary entry point for Stage 3 team classification via perceptual color.
@@ -422,20 +423,21 @@ def classify_teams_with_fallback(
     if len(outfield_tids) >= 6:
         lw = adaptive_lightness_weight(home_bgr, away_bgr)
         weights = {
-            tid: max(len((color_samples_by_track or {}).get(tid, [])), 1)
+            tid: max(
+                int(track_weights[tid]) if (track_weights and tid in track_weights)
+                else len((color_samples_by_track or {}).get(tid, [])),
+                1,
+            )
             for tid in outfield_tids
         }
-        n_a = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_A)
-        n_b = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_B)
-        n_assigned = n_a + n_b
         w_a = sum(weights[tid] for tid in outfield_tids if result.get(tid) == Team.TEAM_A)
         w_b = sum(weights[tid] for tid in outfield_tids if result.get(tid) == Team.TEAM_B)
         w_assigned = w_a + w_b
+        w_total = max(sum(weights.values()), 1)
         imbalanced = (
-            n_assigned == 0
-            or (max(n_a, n_b) / max(n_assigned, 1)) > FALLBACK_IMBALANCE_THRESHOLD
+            w_assigned == 0
             or (max(w_a, w_b) / max(w_assigned, 1)) > FALLBACK_IMBALANCE_THRESHOLD
-            or (n_assigned / len(outfield_tids)) < 0.50
+            or (w_assigned / w_total) < 0.50
         )
         if imbalanced:
             # Prefer shadow- & stripe-invariant DINOv2 384-d embeddings when available,
