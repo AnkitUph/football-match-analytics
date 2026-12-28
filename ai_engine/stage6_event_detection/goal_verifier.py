@@ -164,6 +164,34 @@ def _locate_scorebug_roi(
             except Exception:
                 continue
 
+            # Case 1: Compact broadcast scorebugs (e.g. Sky Sports "MC 0-2 LIV") where
+            # EasyOCR merges both team tokens and the score into a single text box.
+            combined_hit = next(
+                (
+                    (b, t) for b, t, c in boxes
+                    if c >= 0.35 and _matches_any(t, h_tokens) and _matches_any(t, a_tokens)
+                ),
+                None,
+            )
+            if combined_hit is not None:
+                cb, ct = combined_hit
+                up_ct = ct.upper()
+                h_pos = min((up_ct.find(tok) for tok in h_tokens if tok in up_ct), default=0)
+                a_pos = min((up_ct.find(tok) for tok in a_tokens if tok in up_ct), default=len(up_ct))
+                home_on_left = h_pos < a_pos
+                x1 = int(min(p[0] for p in cb)) - 2
+                y1 = int(min(p[1] for p in cb)) - 2
+                x2 = int(max(p[0] for p in cb)) + 2
+                y2 = int(max(p[1] for p in cb)) + 2
+                roi = (cx1 + max(0, x1), cy1 + max(0, y1), cx1 + x2, cy1 + y2)
+                if _read_score_pill(reader, frame, roi) is not None:
+                    logger.info(
+                        "Auto-located compact broadcast scorebug ROI=%s (home_on_left=%s) at frame=%d",
+                        roi, home_on_left, fidx,
+                    )
+                    return roi, home_on_left
+
+            # Case 2: Separate left/right team boxes flanking the score pill.
             h_box = next((b for b, t, c in boxes if c >= 0.35 and _matches_any(t, h_tokens)), None)
             a_box = next((b for b, t, c in boxes if c >= 0.35 and _matches_any(t, a_tokens) and b is not h_box), None)
             if h_box is None or a_box is None:
