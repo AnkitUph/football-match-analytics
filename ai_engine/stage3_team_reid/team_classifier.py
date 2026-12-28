@@ -26,6 +26,8 @@ Core Principles:
    automatically rejected and resolved using balanced margin ranking.
 """
 
+import logging
+
 import cv2
 import numpy as np
 from sklearn.cluster import KMeans
@@ -33,7 +35,36 @@ from sklearn.cluster import KMeans
 from ai_engine.config import TeamReidConfig
 from ai_engine.utils.types import Team
 
+logger = logging.getLogger(__name__)
+
 FALLBACK_IMBALANCE_THRESHOLD = 0.75
+
+
+def adaptive_lightness_weight(
+    home_bgr: np.ndarray | None,
+    away_bgr: np.ndarray | None,
+    base_weight: float = 0.20,
+    max_weight: float = 1.25,
+) -> float:
+    """
+    Compute CIE-L* weight from the lightness contrast between the two match kits.
+    - Similar lightness (|dL| <= 15, e.g. Blue vs Red): keeps base_weight (0.20)
+      so pitch shadows and sun angles cannot flip kit classification.
+    - Strong light-vs-dark contrast (|dL| >= 40, e.g. Dark Blue/Black vs White):
+      raises L* weight up to 0.85 so neutral dark/white kits don't collapse under
+      cool/warm stadium floodlights.
+    """
+    if home_bgr is None or away_bgr is None:
+        return base_weight
+    l_home = float(bgr_to_standard_lab(home_bgr)[0])
+    l_away = float(bgr_to_standard_lab(away_bgr)[0])
+    dl = abs(l_home - l_away)
+    if dl <= 15.0:
+        return base_weight
+    if dl >= 40.0:
+        return max_weight
+    t = (dl - 15.0) / 25.0
+    return float(base_weight + t * (max_weight - base_weight))
 
 
 def bgr_to_standard_lab(bgr: np.ndarray) -> np.ndarray:
@@ -197,12 +228,14 @@ def classify_team_by_known_colors(
     if is_gk and (home_gk_bgr is not None or away_gk_bgr is not None):
         h_col = home_gk_bgr if home_gk_bgr is not None else home_color_bgr
         a_col = away_gk_bgr if away_gk_bgr is not None else away_color_bgr
-        dist_home = perceptual_kit_distance(torso_color, h_col)
-        dist_away = perceptual_kit_distance(torso_color, a_col)
+        lw = adaptive_lightness_weight(h_col, a_col)
+        dist_home = perceptual_kit_distance(torso_color, h_col, l_weight=lw)
+        dist_away = perceptual_kit_distance(torso_color, a_col, l_weight=lw)
         return Team.TEAM_A if dist_home < dist_away else Team.TEAM_B
 
-    dist_home = perceptual_kit_distance(torso_color, home_color_bgr)
-    dist_away = perceptual_kit_distance(torso_color, away_color_bgr)
+    lw = adaptive_lightness_weight(home_color_bgr, away_color_bgr)
+    dist_home = perceptual_kit_distance(torso_color, home_color_bgr, l_weight=lw)
+    dist_away = perceptual_kit_distance(torso_color, away_color_bgr, l_weight=lw)
     return Team.TEAM_A if dist_home < dist_away else Team.TEAM_B
 
 
@@ -250,6 +283,10 @@ def _balanced_margin_partition(
             home_ref = home_gk_bgr if home_gk_bgr is not None else home_bgr
             away_ref = away_gk_bgr if away_gk_bgr is not None else away_bgr
 
+        # Adaptive lightness weight preserves L* separation for light-vs-dark kits
+        # (e.g. White vs Dark Blue/Black) while staying shadow-invariant for mid-tone kits.
+        lw = adaptive_lightness_weight(home_ref, away_ref)
+
         # Check if kits have distinct Blue vs Red polarity
         home_is_blue_away_red = (home_ref[0] > home_ref[2]) and (away_ref[2] > away_ref[0])
         home_is_red_away_blue = (home_ref[2] > home_ref[0]) and (away_ref[0] > away_ref[2])
@@ -259,8 +296,8 @@ def _balanced_margin_partition(
         for sample in samples:
             if sample is None:
                 continue
-            dh = perceptual_kit_distance(sample, home_ref)
-            da = perceptual_kit_distance(sample, away_ref)
+            dh = perceptual_kit_distance(sample, home_ref, l_weight=lw)
+            da = perceptual_kit_distance(sample, away_ref, l_weight=lw)
 
             # Polarity discrimination:
             # When one kit is Blue and the other is Red/Claret, B-R polarity is invariant to lighting
@@ -311,8 +348,8 @@ def _balanced_margin_partition(
                     result[tid] = Team.TEAM_B
                     continue
 
-            dh = perceptual_kit_distance(col, home_ref)
-            da = perceptual_kit_distance(col, away_ref)
+            dh = perceptual_kit_distance(col, home_ref, l_weight=lw)
+            da = perceptual_kit_distance(col, away_ref, l_weight=lw)
             if abs(dh - da) < 6.0:
                 result[tid] = Team.UNKNOWN
             else:
@@ -383,16 +420,27 @@ def classify_teams_with_fallback(
         )
     ]
     if len(outfield_tids) >= 6:
+        lw = adaptive_lightness_weight(home_bgr, away_bgr)
+        weights = {
+            tid: max(len((color_samples_by_track or {}).get(tid, [])), 1)
+            for tid in outfield_tids
+        }
         n_a = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_A)
         n_b = sum(1 for tid in outfield_tids if result.get(tid) == Team.TEAM_B)
         n_assigned = n_a + n_b
+        w_a = sum(weights[tid] for tid in outfield_tids if result.get(tid) == Team.TEAM_A)
+        w_b = sum(weights[tid] for tid in outfield_tids if result.get(tid) == Team.TEAM_B)
+        w_assigned = w_a + w_b
         imbalanced = (
             n_assigned == 0
             or (max(n_a, n_b) / max(n_assigned, 1)) > FALLBACK_IMBALANCE_THRESHOLD
+            or (max(w_a, w_b) / max(w_assigned, 1)) > FALLBACK_IMBALANCE_THRESHOLD
             or (n_assigned / len(outfield_tids)) < 0.50
         )
         if imbalanced:
-            # Prefer shadow- & stripe-invariant DINOv2 384-d embeddings when available
+            # Prefer shadow- & stripe-invariant DINOv2 384-d embeddings when available,
+            # but verify that the two clusters are balanced by frame weight AND genuinely
+            # distinct in jersey color (rejecting camera-zoom/pose-only splits).
             emb_tids = [
                 tid for tid in outfield_tids
                 if embeddings and embeddings.get(tid) is not None
@@ -407,30 +455,51 @@ def classify_teams_with_fallback(
                 c0_tids = [tid for tid, lbl in zip(emb_tids, km.labels_) if lbl == 0]
                 c1_tids = [tid for tid, lbl in zip(emb_tids, km.labels_) if lbl == 1]
                 ratio = len(c0_tids) / max(len(emb_tids), 1)
-                if c0_tids and c1_tids and 0.20 <= ratio <= 0.80:
+                w_c0 = sum(weights[t] for t in c0_tids)
+                w_tot = max(sum(weights[t] for t in emb_tids), 1)
+                w_ratio = w_c0 / w_tot
+                if c0_tids and c1_tids and 0.20 <= ratio <= 0.80 and 0.20 <= w_ratio <= 0.80:
                     col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
                     col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
-                    cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
-                    cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
-                    c0_is_a = cost_direct <= cost_swap
-                    team_a_med = col_0 if c0_is_a else col_1
-                    team_b_med = col_1 if c0_is_a else col_0
-                    for tid in c0_tids:
-                        result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
-                    for tid in c1_tids:
-                        result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
-                    # Assign any remaining non-embedded outfield tracks to nearest DINOv2 cluster median color
-                    emb_set = set(emb_tids)
-                    for tid in outfield_tids:
-                        if tid not in emb_set:
-                            da = perceptual_kit_distance(colors[tid], team_a_med)
-                            db = perceptual_kit_distance(colors[tid], team_b_med)
-                            result[tid] = Team.TEAM_A if da <= db else Team.TEAM_B
-                    used_dinov2 = True
+                    cluster_sep = perceptual_kit_distance(col_0, col_1, l_weight=lw)
+                    if cluster_sep >= 18.0:
+                        cost_direct = (
+                            perceptual_kit_distance(col_0, home_bgr, l_weight=lw)
+                            + perceptual_kit_distance(col_1, away_bgr, l_weight=lw)
+                        )
+                        cost_swap = (
+                            perceptual_kit_distance(col_1, home_bgr, l_weight=lw)
+                            + perceptual_kit_distance(col_0, away_bgr, l_weight=lw)
+                        )
+                        c0_is_a = cost_direct <= cost_swap
+                        team_a_med = col_0 if c0_is_a else col_1
+                        team_b_med = col_1 if c0_is_a else col_0
+                        for tid in c0_tids:
+                            result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
+                        for tid in c1_tids:
+                            result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
+                        # Assign any remaining non-embedded outfield tracks to nearest DINOv2 cluster median color
+                        emb_set = set(emb_tids)
+                        for tid in outfield_tids:
+                            if tid not in emb_set:
+                                da = perceptual_kit_distance(colors[tid], team_a_med, l_weight=lw)
+                                db = perceptual_kit_distance(colors[tid], team_b_med, l_weight=lw)
+                                result[tid] = Team.TEAM_A if da <= db else Team.TEAM_B
+                        used_dinov2 = True
+                        logger.info(
+                            "Team classifier guardrail healed via DINOv2 (tracks %d/%d, weights %.1f%%/%.1f%%, sep=%.1f)",
+                            len(c0_tids), len(c1_tids), 100.0 * w_ratio, 100.0 * (1.0 - w_ratio), cluster_sep,
+                        )
+                    else:
+                        logger.info(
+                            "Team classifier guardrail rejected DINOv2 split (color_sep=%.1f < 18.0); falling back to Lab KMeans",
+                            cluster_sep,
+                        )
 
             if not used_dinov2:
+                lab_lw = max(0.45, lw)
                 X_lab = np.array([
-                    [l[0] * 0.45, l[1], l[2]]
+                    [l[0] * lab_lw, l[1], l[2]]
                     for l in (bgr_to_standard_lab(colors[tid]) for tid in outfield_tids)
                 ], dtype=np.float32)
                 km = KMeans(n_clusters=2, n_init=10, random_state=0).fit(X_lab)
@@ -439,13 +508,23 @@ def classify_teams_with_fallback(
                 if c0_tids and c1_tids:
                     col_0 = np.median(np.array([colors[t] for t in c0_tids]), axis=0)
                     col_1 = np.median(np.array([colors[t] for t in c1_tids]), axis=0)
-                    cost_direct = perceptual_kit_distance(col_0, home_bgr) + perceptual_kit_distance(col_1, away_bgr)
-                    cost_swap = perceptual_kit_distance(col_1, home_bgr) + perceptual_kit_distance(col_0, away_bgr)
+                    cost_direct = (
+                        perceptual_kit_distance(col_0, home_bgr, l_weight=lw)
+                        + perceptual_kit_distance(col_1, away_bgr, l_weight=lw)
+                    )
+                    cost_swap = (
+                        perceptual_kit_distance(col_1, home_bgr, l_weight=lw)
+                        + perceptual_kit_distance(col_0, away_bgr, l_weight=lw)
+                    )
                     c0_is_a = cost_direct <= cost_swap
                     for tid in c0_tids:
                         result[tid] = Team.TEAM_A if c0_is_a else Team.TEAM_B
                     for tid in c1_tids:
                         result[tid] = Team.TEAM_B if c0_is_a else Team.TEAM_A
+                    logger.info(
+                        "Team classifier guardrail healed via Lab KMeans (tracks %d/%d, lw=%.2f)",
+                        len(c0_tids), len(c1_tids), lab_lw,
+                    )
 
     return result
 

@@ -2,13 +2,15 @@
 
 A full-stack web application for uploading broadcast football match footage and automatically generating player and ball tracking data, 2D pitch coordinates, team and player statistics, tactical heatmaps, annotated match video, and downloadable reports. The project pairs a Django 5.2 + MySQL + Celery/Redis web platform with a 7-stage, OpenVINO-accelerated computer-vision pipeline.
 
-> **Project status:** Final-year engineering project. All 7 AI pipeline stages, web workflows, security ownership controls, exports, and 57 automated tests (`16` AI unit tests + `41` Django tests) are complete and verified across three leagues (Premier League, UEFA Champions League, and La Liga). Because broadcast vision analytics are inherently probabilistic, results should be reviewed as analysis aids rather than official Opta match records.
+> **Project status:** Final-year engineering project. All 7 AI pipeline stages, Clean Club web UI, security ownership controls, exports, and 57 automated tests (`16` AI unit tests + `41` Django tests) are complete and verified zero-shot across four leagues (Premier League, UEFA Champions League, Germany Bundesliga, and La Liga). Because broadcast vision analytics are inherently probabilistic, results should be reviewed as analysis aids rather than official Opta match records.
 
 ## Features
 
 ### Web platform & match management
 
-- Account registration, login, profile management, and strict per-user match ownership enforcement.
+- **Clean Club UI:** Crisp light SaaS design (`#f5f7fa` canvas, `#ffffff` cards & full light left sidebar, `#2f5bea` royal-blue accent) across all pages and email templates.
+- Account registration with Gmail SMTP email verification, login, profile management, and strict per-user match ownership enforcement.
+- **Teams & Kit Library:** Add, view, and edit existing clubs (colors, logo, league, country, stadium, coach, founded year).
 - Match upload wizard with match metadata, team/lineup entry, and automatic broadcast kit-color extraction.
 - Asynchronous Celery + Redis processing with live progress tracking, plus one-click **Retry** and **Delete** actions.
 - Match results dashboard, side-by-side team comparison, interactive pitch calibration UI, track-to-player identification UI, tactical player heatmaps, and manual goal review/editing.
@@ -20,24 +22,25 @@ A full-stack web application for uploading broadcast football match footage and 
 2. **Stage 2 — Tracking & Stitching (`stage2_tracking/`):** ByteTrack multi-object tracking paired with a Deep-EIoU + mean-vector appearance + jersey-anchored tracklet stitcher to bridge camera cuts and occlusions.
 3. **Stage 3 — Team Re-ID & Jersey OCR (`stage3_team_reid/`):**
    - `facebook/dinov2-small` visual embeddings accelerated via OpenVINO on Intel GPU (`52.4×` faster than CPU, `cos_sim = 0.999996`).
-   - Perceptual CIE-L\*a\*b\* kit classification with green-kit awareness and a 75% imbalance self-healing Lab KMeans guardrail.
+   - Perceptual CIE-L\*a\*b\* kit classification with green-kit awareness and a **DINOv2-backed 75% imbalance self-healing guardrail**.
    - Legibility-gated, lineup-whitelisted Jersey Number OCR for automatic player-to-track linking.
 4. **Stage 4 — Ball Tracking (`stage4_ball_tracking/`):** Ball detection filtering and trajectory gap interpolation.
 5. **Stage 5 — Pitch Homography & Calibration (`stage5_pitch_mapping/`):** Automatic dense 15-second offline pitch keypoint re-anchoring (`pitch_keypoints_best.pt`) with optical-flow homography propagation to map pixel coordinates onto a standard 105m × 68m pitch.
 6. **Stage 6 — Event Detection & Hybrid Goal Verification (`stage6_event_detection/`):**
-   - **T-DEED** deep-learning ball action spotter accelerated via OpenVINO on Intel GPU (`1.7×` speedup, `cos_sim = 1.000000`) with content-hashed video caching.
-   - **Hybrid Multi-Modal Goal Verifier** (`goal_verifier.py`) combining automatic broadcast scorebug OCR delta detection, FFmpeg audio crowd-roar peak analysis, and center-circle kickoff reset verification.
-   - Real-time computed possession, passes, pass accuracy, shots, xG, corners, clearances, distance covered, top speed, and algorithmic player ratings (zero fabricated placeholder stats).
+   - **T-DEED** deep-learning ball action spotter accelerated via OpenVINO on Intel GPU (`1.7×` speedup, `cos_sim = 1.000000`) with content-hashed video caching and **possession-continuity pass fusion**.
+   - **Hybrid Multi-Modal Goal Verifier** (`goal_verifier.py`) combining automatic broadcast scorebug OCR delta detection (supporting both 3-letter codes and full/wide club names across leagues), FFmpeg audio crowd-roar peak analysis, center-circle kickoff reset fallback, and an open-play goalkeeper attribution guardrail.
+   - Real-time computed possession, passes, pass accuracy, deduplicated shots, xG, corners, clearances, distance covered, **0.5s sustained sprint top speed**, and algorithmic player ratings (zero fabricated placeholder stats).
 7. **Stage 7 — Annotated Video Rendering (`stage7_visualization/`):** Broadcast-style annotated MP4 generation with team-colored tracking overlays, player labels, and ball trails via deadlock-safe FFmpeg piping.
 
 ## Cross-league validation results
 
-Verified end-to-end on real SoccerNet 720p broadcast matches across three different leagues, stadiums, and broadcast scorebug styles:
+Verified end-to-end on real SoccerNet 720p broadcast matches across **four different leagues**, stadiums, and broadcast scorebug styles (`4/4` exact scores, `0` false-positive goals):
 
 | Match & Competition | Segment | Real Score | AI Score | Highlights |
 |---|---|---|---|---|
-| **Chelsea vs Burnley** (Premier League) | Full 1st Half (45m) | `1 – 0` | **`1 – 0`** | Exact score, `0` false positives, balanced team stats & full 45m annotated video |
-| **AS Roma vs Barcelona** (UEFA Champions League) | `18:00–33:00` (15m) | `1 – 1` | **`1 – 1`** | Exact home & away goals (min 2 Suárez & min 12 Roma), `37.2% / 62.8%` possession (real `30% / 70%`), `52.7% / 47.3%` team split, `40/60` pitch anchors |
+| **Chelsea vs Burnley** (Premier League) | Full 1st Half (45m) | `1 – 0` | **`1 – 0`** | Exact score (`#19 Diego Costa`), `53.3% / 46.7%` possession, `256/447` vs `177/370` passes, `4` corners, full 45m annotated video |
+| **AS Roma vs Barcelona** (UEFA Champions League) | `18:00–33:00` (15m) | `1 – 1` | **`1 – 1`** | Exact home & away goals (min 2 `#9 Luis Suarez` & min 12 Roma), `37.2% / 62.8%` possession (real `30% / 70%`), `104` fused passes, `52.7% / 47.3%` team split |
+| **Bayern Munich vs Bayer Leverkusen** (Bundesliga) | `15:00–30:00` (15m) | `1 – 0` | **`1 – 0`** | Exact score & exact goal minute (min 11), `185` fused passes (`104` FCB vs `81` B04), `4` shots (real `3`), `0/0` corners, wide Bundesliga scorebug auto-located |
 | **Real Madrid vs Real Betis** (La Liga) | `00:00–12:00` (12m) | `1 – 0` | **`1 – 0`** | Exact score & goal minute, exact `3/3` shots on target, `25/25` pitch anchors |
 
 ### Known limitations

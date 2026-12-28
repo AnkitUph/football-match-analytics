@@ -1043,18 +1043,22 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
             jersey_number_conf=jersey_conf,
         ))
 
-    # Refresh team classifications if needed (e.g. high unknown ratio or newly configured kits)
+    # Refresh team classifications if needed (high unknown ratio or severe team imbalance)
     unknown_track_count = sum(1 for t in valid if t.team == Team.UNKNOWN)
+    det_a = sum(len(t.detections) for t in valid if t.team == Team.TEAM_A)
+    det_b = sum(len(t.detections) for t in valid if t.team == Team.TEAM_B)
+    det_ab = det_a + det_b
+    severe_team_imbalance = det_ab > 0 and (max(det_a, det_b) / det_ab) > 0.75
     if (
-        unknown_track_count / max(len(valid), 1) > 0.08
+        (unknown_track_count / max(len(valid), 1) > 0.08 or severe_team_imbalance)
         and video_path
         and os.path.exists(video_path)
         and match.home_kit_color
         and match.away_kit_color
     ):
         logger.info(
-            "compute_pitch_mapping: %d/%d tracks are UNKNOWN; running grass-masked team classification from %s",
-            unknown_track_count, len(valid), video_path,
+            "compute_pitch_mapping: refreshing team classification (unknown=%d/%d, team_a_dets=%d, team_b_dets=%d) from %s",
+            unknown_track_count, len(valid), det_a, det_b, video_path,
         )
         try:
             from ai_engine.stage3_team_reid.team_classifier import (
@@ -2096,7 +2100,11 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                     or starters.first()
                 )
                 if candidate_lineup:
-                    if s.get("track_id") and s["track_id"] not in track_to_lineup:
+                    if (
+                        s.get("track_id")
+                        and s["track_id"] not in track_to_lineup
+                        and candidate_lineup.id not in assigned_lids
+                    ):
                         TrackPlayerIdentification.objects.create(
                             match=match,
                             track_id=s["track_id"],
@@ -2104,6 +2112,7 @@ def compute_pitch_mapping(self, match_id, finalize: bool = True):
                             is_auto_assigned=True,
                         )
                         track_to_lineup[s["track_id"]] = candidate_lineup.id
+                        assigned_lids.add(candidate_lineup.id)
                     scorer_lid = candidate_lineup.id
 
             # Auto-attribute assist: last completed same-team pass within 12s (300 frames) before the goal
@@ -2580,8 +2589,20 @@ def _auto_assign_unidentified_tracks(match, identities, cls_by_track=None):
     cls_by_track = cls_by_track or {}
 
     active_master_ids = {ident.master_id for ident in identities}
-    # Delete stale assignments from prior runs whose track IDs no longer exist
+    team_by_master_id = {ident.master_id: ident.team for ident in identities}
+    # Delete stale auto-assignments from prior runs whose track IDs no longer exist
+    # or whose team flipped after a kit/team reclassification.
     TrackPlayerIdentification.objects.filter(match=match).exclude(track_id__in=active_master_ids).delete()
+    side_to_team = {MatchLineup.Side.HOME: Team.TEAM_A, MatchLineup.Side.AWAY: Team.TEAM_B}
+    stale_auto_pks = [
+        tpi.pk
+        for tpi in TrackPlayerIdentification.objects.filter(
+            match=match, is_auto_assigned=True
+        ).select_related("lineup_entry")
+        if team_by_master_id.get(tpi.track_id) != side_to_team.get(tpi.lineup_entry.side)
+    ]
+    if stale_auto_pks:
+        TrackPlayerIdentification.objects.filter(pk__in=stale_auto_pks).delete()
 
     already_assigned_track_ids = set(
         TrackPlayerIdentification.objects.filter(match=match).values_list("track_id", flat=True)
